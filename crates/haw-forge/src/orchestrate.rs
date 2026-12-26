@@ -5,6 +5,8 @@
 //! Changeset order follows the manifest/stack declaration order, which is the
 //! product -> repo dependency order; `land` stops at the first failure.
 
+use std::collections::BTreeSet;
+
 use haw_core::change::{ChangeError, Changeset};
 use haw_core::git::{GitBackend, GitError};
 use haw_core::workspace::Workspace;
@@ -33,10 +35,42 @@ fn forge_hint(ws: &Workspace, name: &str) -> Option<ForgeKind> {
     kind_from_key(remote.forge.as_deref()?)
 }
 
+/// Changeset repos that `name` depends on, directly or through repos outside
+/// the changeset. The walk stops at each changeset repo: its own `deps` are
+/// ordered on its turn. A repo never waits for itself.
+fn member_deps<'a>(ws: &'a Workspace, members: &[&str], name: &'a str) -> BTreeSet<&'a str> {
+    let deps_of = |repo: &str| {
+        ws.manifest
+            .repos
+            .get(repo)
+            .map(|r| r.deps.as_slice())
+            .unwrap_or_default()
+    };
+    let mut found = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut pending: Vec<&str> = deps_of(name).iter().map(String::as_str).collect();
+    while let Some(dep) = pending.pop() {
+        if dep == name || !seen.insert(dep) {
+            continue;
+        }
+        if members.contains(&dep) {
+            found.insert(dep);
+        } else {
+            pending.extend(deps_of(dep).iter().map(String::as_str));
+        }
+    }
+    found
+}
+
 /// Changeset repos reordered so that every repo comes after its manifest
-/// `deps` (stable within ties: original changeset order).
+/// `deps`, including those reached through repos outside the changeset
+/// (stable within ties: original changeset order).
 fn topological(ws: &Workspace, changeset: &Changeset) -> Result<Vec<usize>, OrchestrateError> {
     let members: Vec<&str> = changeset.repos.iter().map(|r| r.name.as_str()).collect();
+    let deps: Vec<BTreeSet<&str>> = members
+        .iter()
+        .map(|name| member_deps(ws, &members, name))
+        .collect();
     let mut ordered: Vec<usize> = Vec::with_capacity(members.len());
     let mut placed = vec![false; members.len()];
     while ordered.len() < members.len() {
@@ -45,18 +79,10 @@ fn topological(ws: &Workspace, changeset: &Changeset) -> Result<Vec<usize>, Orch
             if placed[index] {
                 continue;
             }
-            let deps = ws
-                .manifest
-                .repos
-                .get(members[index])
-                .map(|r| r.deps.as_slice())
-                .unwrap_or_default();
-            let ready = deps.iter().all(|dep| {
-                members
-                    .iter()
-                    .position(|m| m == dep)
-                    .is_none_or(|i| placed[i])
-            });
+            let ready = members
+                .iter()
+                .zip(&placed)
+                .all(|(member, placed)| *placed || !deps[index].contains(member));
             if ready {
                 ordered.push(index);
                 placed[index] = true;

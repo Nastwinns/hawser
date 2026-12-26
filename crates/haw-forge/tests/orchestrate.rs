@@ -387,6 +387,74 @@ fn land_follows_manifest_deps_topologically() {
 }
 
 #[test]
+fn land_orders_through_repos_outside_the_changeset() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("haw.toml"),
+        "[repo.kernel]\nurl = \"/git/kernel\"\nrev = \"main\"\ndeps = [\"mid\"]\n\n\
+         [repo.mid]\nurl = \"/git/mid\"\nrev = \"main\"\ndeps = [\"low\"]\n\n\
+         [repo.low]\nurl = \"/git/low\"\nrev = \"main\"\ndeps = [\"mid\", \"app\"]\n\n\
+         [repo.app]\nurl = \"/git/app\"\nrev = \"main\"\n\n\
+         [stack.s]\nrepos = [\"kernel\", \"mid\", \"low\", \"app\"]\n",
+    )
+    .unwrap();
+    let ws = Workspace::open(dir.path()).unwrap();
+    seed_changeset(&ws, true);
+    let journal = Arc::new(Mutex::new(Journal::default()));
+
+    let outcomes = orchestrate::land(&ws, &journal_factory(&journal), "FEAT-1").unwrap();
+    assert!(outcomes.iter().all(|o| o.result.is_ok()));
+    assert_eq!(
+        journal.lock().unwrap().merged,
+        vec!["/git/app", "/git/kernel"],
+        "kernel reaches app through mid and low, which the changeset does not touch"
+    );
+}
+
+#[test]
+fn land_ignores_a_loop_back_to_the_same_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("haw.toml"),
+        "[repo.kernel]\nurl = \"/git/kernel\"\nrev = \"main\"\ndeps = [\"mid\"]\n\n\
+         [repo.mid]\nurl = \"/git/mid\"\nrev = \"main\"\ndeps = [\"kernel\"]\n\n\
+         [repo.app]\nurl = \"/git/app\"\nrev = \"main\"\n\n\
+         [stack.s]\nrepos = [\"kernel\", \"mid\", \"app\"]\n",
+    )
+    .unwrap();
+    let ws = Workspace::open(dir.path()).unwrap();
+    seed_changeset(&ws, true);
+    let journal = Arc::new(Mutex::new(Journal::default()));
+
+    let outcomes = orchestrate::land(&ws, &journal_factory(&journal), "FEAT-1").unwrap();
+    assert!(outcomes.iter().all(|o| o.result.is_ok()));
+    assert_eq!(outcomes.len(), 2);
+}
+
+#[test]
+fn land_refuses_a_cycle_through_a_repo_outside_the_changeset() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("haw.toml"),
+        "[repo.kernel]\nurl = \"/git/kernel\"\nrev = \"main\"\ndeps = [\"mid\"]\n\n\
+         [repo.mid]\nurl = \"/git/mid\"\nrev = \"main\"\ndeps = [\"app\"]\n\n\
+         [repo.app]\nurl = \"/git/app\"\nrev = \"main\"\ndeps = [\"kernel\"]\n\n\
+         [stack.s]\nrepos = [\"kernel\", \"mid\", \"app\"]\n",
+    )
+    .unwrap();
+    let ws = Workspace::open(dir.path()).unwrap();
+    seed_changeset(&ws, true);
+    let journal = Arc::new(Mutex::new(Journal::default()));
+
+    let error = orchestrate::land(&ws, &journal_factory(&journal), "FEAT-1").unwrap_err();
+    assert!(matches!(
+        error,
+        orchestrate::OrchestrateError::DependencyCycle(_)
+    ));
+    assert!(journal.lock().unwrap().merged.is_empty());
+}
+
+#[test]
 fn land_skips_already_merged_and_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let ws = workspace(dir.path());
