@@ -141,7 +141,7 @@ reproducible and auditable for functional-safety qualification.
   |---------------------|---------------------|
   | **Automotive SPICE (ASPICE)** | [`haw-aspice`](https://github.com/Nastwinns/hawser/tree/main/crates/haw-aspice) emits repo → pinned SHA → process-area traceability |
   | **MISRA C** | [`haw-misra`](https://github.com/Nastwinns/hawser/tree/main/crates/haw-misra) runs `cppcheck --addon=misra` across the fleet as a `pre-request` gate |
-  | **ISO 26262 / DO-178C** | `haw evidence` bundles (manifest + lock + audit + status) plus SBOM + provenance from the governance plugins |
+  | **ISO 26262 / DO-178C** | `haw evidence` bundles (manifest + lock + SBOM + provenance + audit + status) |
   | **AUTOSAR ARXML** | config repos pinned to exact SHAs in `haw.lock`, versioned with the code they configure |
 
 See [`examples/automotive/`](https://github.com/Nastwinns/hawser/tree/main/examples/automotive) and

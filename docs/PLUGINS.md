@@ -297,7 +297,7 @@ Once merged it appears for everyone running `haw plugins list --remote`.
 ## Machine interface — consuming haw's own output
 
 Plugins rarely need to re-derive fleet state: haw's read commands already speak JSON.
-Every read command (`status`, `tree`, `change status`, `verify`, `evidence`) offers
+Every read command (`status`, `tree`, `change status`, `verify`) offers
 `--format json` with a stable, versioned schema and stable exit codes. Shell out to
 haw and parse it:
 

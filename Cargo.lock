@@ -653,6 +653,7 @@ dependencies = [
  "haw-merge",
  "haw-tui",
  "reqwest",
+ "ring",
  "serde_json",
  "sigpipe",
  "tempfile",

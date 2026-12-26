@@ -11,6 +11,10 @@ safety/security team who owns the certification argument. hawser supplies **evid
 qualification kit**; the applicant owns the final determination in their plan (PSAC, safety
 plan, SEooC assumptions).
 
+**This is a specification, not a feature list.** Not implemented yet, among others: commit/tag signature
+verification (§5.1), a signed lockfile (§5.2), and SBOMs that look inside each repo (§4: today
+the SBOM lists the pinned repos themselves).
+
 ---
 
 ## 1. Where hawser sits in the lifecycle
@@ -99,8 +103,10 @@ signed, reproducible baseline".
   `resolver/mod.rs`); overlay precedence is total and stable.
 - **Drift detection.** `haw status` / `haw verify` proves the on-disk tree matches the
   baseline — this *is* a configuration verification activity for the customer's SCM plan.
-- **Evidence bundle.** `haw evidence` emits: baseline (lock) + SBOM + provenance
-  attestation + tool configuration record, as one signed archive for the cert data package.
+- **Evidence bundle.** `haw evidence` emits: baseline (manifest + lock) + SBOM + provenance
+  statement + audit log + status + tool version, as one archive for the cert data package.
+  The provenance records the SHA-256 of every other file. The archive is not signed: sign it
+  with your own key, for example with `cosign sign-blob`.
 
 Standards mapping:
 
@@ -242,8 +248,9 @@ development assurance.
   serialization (use ordered maps — already `IndexMap`), canonical TOML emission for the lock.
 - **Structured audit log.** Every mutating operation records actor, operation, affected
   repo, before/after object id, timestamp — machine-readable (JSON) for CI evidence capture.
-- **Machine-readable output.** `--format json` on status/verify/graph/evidence so pipelines
-  can capture and diff cert evidence automatically. Stable, versioned schemas.
+- **Machine-readable output.** `--format json` on status/verify/tree so pipelines can capture
+  and diff cert evidence automatically; the evidence bundle itself holds JSON files. Stable,
+  versioned schemas.
 - **Stable exit codes** so CI gates are reliable (0 ok, distinct non-zero for drift / verify
   failure / signature failure).
 

@@ -14,7 +14,9 @@ use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
 #[cfg(test)]
 use haw_core::change;
+use haw_core::evidence::{Baseline, rfc3339_utc};
 use haw_core::git::GitBackend;
+use haw_core::lock::Lockfile;
 use haw_core::manifest::{ManifestLoader, TomlLoader, edit, import};
 use haw_core::plugin::{self, Dispatch, ProcessRunner, RepoContext};
 use haw_core::workspace::{CloneTuning, MANIFEST_FILE, RepoStatus, Workspace};
@@ -345,11 +347,15 @@ Examples:
         #[command(subcommand)]
         command: HooksCommand,
     },
-    /// Bundle baseline evidence (manifest, lock, audit log, status) for audits.
+    /// Bundle baseline evidence (lock, SBOM, provenance, audit log, status) for audits.
+    ///
+    /// The SBOM lists the locked repos, not the dependencies inside them. The
+    /// bundle is not signed: sign the archive with the tool of your choice.
     #[command(after_help = "\
 Examples:
   $ haw evidence                        bundle into ./haw-evidence.tar.gz
-  $ haw evidence --out release.tar.gz    choose the output archive path")]
+  $ haw evidence --out release.tar.gz    choose the output archive path
+  $ cosign sign-blob --bundle haw-evidence.sigstore.json haw-evidence.tar.gz    sign it")]
     Evidence {
         /// Output archive path.
         #[arg(long, default_value = "haw-evidence.tar.gz")]
@@ -1897,6 +1903,53 @@ fn hooks_list() -> Result<()> {
     Ok(())
 }
 
+/// Add the SBOMs to the staged bundle, then the provenance that covers every
+/// staged file. All of it is read from the staged lock.
+fn write_attestations(ws: &Workspace, staging: &Path, tree_matches_lock: bool) -> Result<()> {
+    let sha256 = |path: &Path| -> Result<String> {
+        let digest = ring::digest::digest(&ring::digest::SHA256, &std::fs::read(path)?);
+        Ok(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect())
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let secs = match std::env::var("SOURCE_DATE_EPOCH") {
+        Ok(epoch) => epoch
+            .trim()
+            .parse()
+            .context("SOURCE_DATE_EPOCH is not a number of seconds")?,
+        Err(_) => now,
+    };
+    let lock_path = staging.join("haw.lock");
+    let baseline = Baseline {
+        manifest: &ws.manifest,
+        lock: &Lockfile::load(&lock_path)?,
+        lock_sha256: &sha256(&lock_path)?,
+        tool_version: env!("CARGO_PKG_VERSION"),
+        created: &rfc3339_utc(secs),
+    };
+    let write = |name: &str, doc: &serde_json::Value| -> Result<()> {
+        std::fs::write(staging.join(name), serde_json::to_string_pretty(doc)?)?;
+        Ok(())
+    };
+    write("sbom.cdx.json", &baseline.cyclonedx())?;
+    write("sbom.spdx.json", &baseline.spdx())?;
+
+    let mut subjects = Vec::new();
+    for entry in std::fs::read_dir(staging)? {
+        let entry = entry?;
+        subjects.push((
+            entry.file_name().to_string_lossy().into_owned(),
+            sha256(&entry.path())?,
+        ));
+    }
+    subjects.sort();
+    write(
+        "provenance.json",
+        &baseline.provenance(&subjects, tree_matches_lock),
+    )
+}
+
 fn evidence(out: &Path) -> Result<()> {
     let ws = open_workspace()?;
     let staging = ws.state_dir().join("evidence");
@@ -1924,6 +1977,15 @@ fn evidence(out: &Path) -> Result<()> {
             "version": env!("CARGO_PKG_VERSION"),
         }))?,
     )?;
+    if ws.lock_path().exists() {
+        let tree_matches_lock = !statuses.iter().any(|s| s.missing || s.dirty || s.drift);
+        if !tree_matches_lock {
+            eprintln!("warning: the tree does not match haw.lock; the evidence describes the lock");
+        }
+        write_attestations(&ws, &staging, tree_matches_lock)?;
+    } else {
+        eprintln!("warning: no haw.lock, so no SBOM or provenance — run `haw lock` first");
+    }
 
     let status = std::process::Command::new("tar")
         .arg("-czf")

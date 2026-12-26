@@ -74,7 +74,7 @@ community ships `haw-jira`, `haw-bazel`, `haw-sbom-scan` without touching core.
 > (every forge quirk, every build tool, every tracker) live in plugins and hooks.
 
 ### 1.5 Machine interface — `--format json`
-Every read command (`status`, `tree`, `change status`, `verify`, `evidence`) offers
+Every read command (`status`, `tree`, `change status`, `verify`) offers
 `--format json` with a stable, versioned schema, plus stable exit codes. This is what CI,
 dashboards, and plugins consume. The TUI is for humans; JSON is for machines.
 
@@ -145,7 +145,7 @@ Cache the mirror between runs to avoid re-cloning large repo trees.
 
 ### 3.5 Evidence in the release pipeline
 ```bash
-haw evidence --out haw-evidence.tar.zst   # baseline + SBOM + provenance + tool config record
+haw evidence --out haw-evidence.tar.gz   # baseline + SBOM + provenance + audit log + status
 ```
 Attach to the release for the certification data package (COMPLIANCE §3, §4).
 
@@ -174,10 +174,8 @@ build:
 ## 4. Where this lands in the plan
 
 Additions to the phased plan in [ARCHITECTURE.md §6](ARCHITECTURE.md); each item is scoped
-to keep core small and push integrations to the edges. Status as of 2026-07-15: everything
-below is shipped except the OAuth device-flow login (deferred — ARCHITECTURE DR-14) and
-the full `haw evidence` SBOM/provenance payload (today's bundle: manifest, lock, audit
-log, status JSON, tool record).
+to keep core small and push integrations to the edges. Everything below is shipped except the
+OAuth device-flow login (deferred — ARCHITECTURE DR-14).
 
 | Capability                                   | Layer            | Phase |
 |----------------------------------------------|------------------|-------|

@@ -43,7 +43,7 @@ aliases so nothing breaks.
 | `haw build` | run each repo's manifest `build` command across the fleet | — |
 | `haw test` | run each repo's manifest `test` command across the fleet | — |
 | `haw hooks install` | install lifecycle hooks from `.haw/hooks/` | — |
-| `haw evidence` | bundle SBOM / provenance / signatures into `haw-evidence.tar.gz` | — |
+| `haw evidence` | bundle lock / SBOM / provenance / audit log into `haw-evidence.tar.gz` (unsigned) | — |
 | `haw publish <files> --to <registry>` | upload artifacts to a private registry (see [DISTRIBUTION.md](DISTRIBUTION.md)) | — |
 | `haw import --from <west.yml\|default.xml>` | convert a `west` / Google-`repo` manifest to `haw.toml` | — |
 | `haw merge plan\|resolve\|status\|cleanup\|abort` | parallel collaborative merge (per-slice) | — |

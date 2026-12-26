@@ -4,6 +4,7 @@
 
 pub mod audit;
 pub mod change;
+pub mod evidence;
 pub mod git;
 pub mod hooks;
 pub mod lock;
