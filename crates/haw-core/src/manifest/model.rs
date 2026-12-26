@@ -93,8 +93,8 @@ impl Defaults {
 #[serde(deny_unknown_fields)]
 pub struct Remote {
     pub url: String,
-    /// Explicit forge (`"github"` | `"gitlab"`) for hosts the URL heuristic
-    /// misses; optional.
+    /// Explicit forge (`"github"` | `"gitlab"` | `"bitbucket"`) for hosts
+    /// the URL heuristic misses; optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forge: Option<String>,
 }
@@ -188,7 +188,7 @@ impl Manifest {
     pub fn validate(&self) -> Result<(), ManifestError> {
         for (name, remote) in &self.remotes {
             if let Some(forge) = &remote.forge
-                && !matches!(forge.as_str(), "github" | "gitlab")
+                && !matches!(forge.as_str(), "github" | "gitlab" | "bitbucket")
             {
                 return Err(ManifestError::UnknownForge {
                     remote: name.clone(),

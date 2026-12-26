@@ -870,7 +870,8 @@ fn hint_for(msg: &str) -> Option<&'static str> {
     } else if msg.contains("token") {
         Some(
             "set a forge token: HAW_GITHUB_TOKEN / GITHUB_TOKEN (or run `gh auth login`), \
-              or HAW_GITLAB_TOKEN / GITLAB_TOKEN for GitLab.",
+              HAW_GITLAB_TOKEN / GITLAB_TOKEN for GitLab, \
+              or HAW_BITBUCKET_TOKEN / BITBUCKET_TOKEN for Bitbucket.",
         )
     } else if msg.contains("no stack") || msg.contains("select a stack") {
         Some("pass `--stack <name>` or run `haw switch <stack>`; list them with `haw stack list`.")

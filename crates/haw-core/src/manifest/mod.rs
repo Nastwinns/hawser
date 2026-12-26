@@ -31,7 +31,9 @@ pub enum ManifestError {
     UnknownRepoInStack { stack: String, repo: String },
     #[error("overlay `{overlay}` references unknown repo `{repo}`")]
     UnknownRepoInOverlay { overlay: String, repo: String },
-    #[error("remote `{remote}` declares unknown forge `{forge}` (use \"github\" or \"gitlab\")")]
+    #[error(
+        "remote `{remote}` declares unknown forge `{forge}` (use \"github\", \"gitlab\", or \"bitbucket\")"
+    )]
     UnknownForge { remote: String, forge: String },
     #[error("repo `{repo}` depends on unknown repo `{dep}`")]
     UnknownDep { repo: String, dep: String },
