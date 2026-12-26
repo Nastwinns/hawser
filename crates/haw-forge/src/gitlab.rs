@@ -2,7 +2,7 @@
 //! (gitlab.com and self-hosted instances).
 
 use reqwest::Method;
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::{Value, json};
 
 use crate::{Forge, ForgeError, PrHandle, PrSpec, PrState, PrStatus, repo_coords};
@@ -12,6 +12,7 @@ use crate::{Forge, ForgeError, PrHandle, PrSpec, PrState, PrStatus, repo_coords}
 pub struct GitLab {
     token: String,
     http: Client,
+    api_base: Option<String>,
 }
 
 /// Redacting `Debug`: never prints the raw token, only whether it is set.
@@ -31,65 +32,56 @@ impl std::fmt::Debug for GitLab {
 }
 
 impl GitLab {
+    /// Build a client from a resolved token.
     pub fn new(token: String) -> Self {
         Self {
             token,
-            // Hardened client: SSRF-resistant redirect policy. GitLab traces are
-            // served inline (no cross-host redirect), so the `PRIVATE-TOKEN`
-            // header is never replayed onto a foreign host by this policy.
-            http: crate::http::forge_client(),
+            // No cross-host redirect at all: reqwest would replay the custom
+            // `PRIVATE-TOKEN` header, and GitLab serves traces inline anyway.
+            http: crate::http::forge_client(|_| false),
+            api_base: None,
         }
+    }
+
+    /// Send every request to `base` (scheme and host, no `/api/v4`) instead of
+    /// the repo URL's host (an API proxy, or a local server in tests).
+    #[must_use]
+    pub fn with_api_base(mut self, base: impl Into<String>) -> Self {
+        self.api_base = Some(base.into());
+        self
     }
 
     fn project_api(&self, repo_url: &str) -> Result<String, ForgeError> {
         let coords = repo_coords(repo_url)
             .ok_or_else(|| ForgeError::UnsupportedUrl(repo_url.to_string()))?;
+        let base = self
+            .api_base
+            .clone()
+            .unwrap_or_else(|| format!("https://{}", coords.host));
         Ok(format!(
-            "https://{}/api/v4/projects/{}",
-            coords.host,
+            "{base}/api/v4/projects/{}",
             encode_path(&coords.path)
         ))
     }
 
+    fn request(&self, method: Method, url: &str) -> RequestBuilder {
+        self.http
+            .request(method, url)
+            .header("PRIVATE-TOKEN", &self.token)
+    }
+
     fn call(&self, method: Method, url: &str, body: Option<Value>) -> Result<Value, ForgeError> {
-        let mut request = self
-            .http
-            .request(method.clone(), url)
-            .header("PRIVATE-TOKEN", &self.token);
+        let mut request = self.request(method, url);
         if let Some(json) = body {
             request = request.json(&json);
         }
-        let response = request
-            .send()
-            .map_err(|err| ForgeError::Api(format!("{method} {url}: {err}")))?;
-        let status = response.status();
-        if !status.is_success() {
-            let detail = response.text().unwrap_or_default();
-            return Err(ForgeError::Api(format!(
-                "{method} {url} -> {status}: {detail}"
-            )));
-        }
-        crate::http::json_capped(response, url)
+        crate::http::json(&self.http, request)
     }
 
     /// Raw-text GET (job traces are plain text, not JSON). Returns `Ok(None)`
-    /// on 404 (no trace / expired).
+    /// when there is no trace or it has expired.
     fn call_text(&self, url: &str) -> Result<Option<String>, ForgeError> {
-        let response = self
-            .http
-            .get(url)
-            .header("PRIVATE-TOKEN", &self.token)
-            .send()
-            .map_err(|err| ForgeError::Api(format!("GET {url}: {err}")))?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        let status = response.status();
-        if !status.is_success() {
-            let detail = response.text().unwrap_or_default();
-            return Err(ForgeError::Api(format!("GET {url} -> {status}: {detail}")));
-        }
-        crate::http::read_capped_text(response, url).map(Some)
+        crate::http::text(&self.http, self.request(Method::GET, url))
     }
 }
 
@@ -583,17 +575,13 @@ impl Forge for GitLab {
 
     fn list_refs(&self, repo_url: &str) -> Result<Vec<crate::ForgeRef>, ForgeError> {
         let api = self.project_api(repo_url)?;
-        let branches = self.call(
-            Method::GET,
-            &format!("{api}/repository/branches?per_page=100"),
-            None,
-        )?;
-        let tags = self.call(
-            Method::GET,
-            &format!("{api}/repository/tags?per_page=100"),
-            None,
-        )?;
-        Ok(refs_from_gitlab(&branches, &tags))
+        let list = |kind: &str| {
+            crate::http::numbered_pages(crate::REFS_CAP, |page| {
+                let url = format!("{api}/repository/{kind}?per_page=100&page={page}");
+                self.call(Method::GET, &url, None)
+            })
+        };
+        Ok(crate::refs_from_lists(&list("branches")?, &list("tags")?))
     }
 }
 
@@ -617,34 +605,6 @@ fn append_gitlab_tree_paths(
             }
         }
     }
-}
-
-/// Branches then tags from GitLab `/repository/branches` + `/repository/tags`
-/// list responses, each capped at [`crate::REFS_CAP`].
-fn refs_from_gitlab(branches: &Value, tags: &Value) -> Vec<crate::ForgeRef> {
-    let mut out = Vec::new();
-    for b in branches
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(crate::REFS_CAP)
-    {
-        if let Some(name) = b["name"].as_str() {
-            out.push(crate::ForgeRef {
-                name: name.to_string(),
-                kind: crate::ForgeRefKind::Branch,
-            });
-        }
-    }
-    for t in tags.as_array().into_iter().flatten().take(crate::REFS_CAP) {
-        if let Some(name) = t["name"].as_str() {
-            out.push(crate::ForgeRef {
-                name: name.to_string(),
-                kind: crate::ForgeRefKind::Tag,
-            });
-        }
-    }
-    out
 }
 
 /// Whether a GitLab job/pipeline `status` is a terminal (finished) state.
@@ -751,8 +711,7 @@ mod tests {
         assert!(dumped.contains("<redacted>"), "{dumped}");
     }
 
-    use super::{append_gitlab_tree_paths, refs_from_gitlab};
-    use crate::ForgeRefKind;
+    use super::append_gitlab_tree_paths;
     use serde_json::json;
 
     #[test]
@@ -769,16 +728,5 @@ mod tests {
             out,
             vec!["src/main.rs".to_string(), "Cargo.toml".to_string()]
         );
-    }
-
-    #[test]
-    fn refs_lists_branches_then_tags() {
-        let branches = json!([{ "name": "main" }, { "name": "dev" }]);
-        let tags = json!([{ "name": "v2.0" }]);
-        let refs = refs_from_gitlab(&branches, &tags);
-        assert_eq!(refs.len(), 3);
-        assert_eq!(refs[0].kind, ForgeRefKind::Branch);
-        assert_eq!(refs[2].name, "v2.0");
-        assert_eq!(refs[2].kind, ForgeRefKind::Tag);
     }
 }

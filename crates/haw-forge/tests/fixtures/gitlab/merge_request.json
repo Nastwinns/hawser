@@ -1,0 +1,13 @@
+{
+  "id": 75920,
+  "iid": 1,
+  "title": "Documentation clean-up.",
+  "state": "merged",
+  "target_branch": "master",
+  "source_branch": "documentation_clean_up",
+  "reviewers": [],
+  "draft": false,
+  "sha": "f85f7408dd1c932b28ee7ccb792d957545227c7f",
+  "web_url": "https://gitlab.com/gitlab-org/gitlab-runner/-/merge_requests/1",
+  "head_pipeline": null
+}

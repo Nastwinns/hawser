@@ -5577,16 +5577,7 @@ fn draw_changeset(frame: &mut Frame, app: &mut App, area: Rect) {
                     repo.head.as_deref().map_or("—", short).to_string(),
                     Style::default().fg(theme::dim()),
                 )),
-                Cell::from(Span::styled(
-                    repo.forge.clone(),
-                    Style::default().fg(if repo.forge == "github" {
-                        theme::accent()
-                    } else if repo.forge == "gitlab" {
-                        theme::peach()
-                    } else {
-                        theme::dim()
-                    }),
-                )),
+                Cell::from(forge_span(&repo.forge)),
                 Cell::from(pr_span(&repo.pr)),
                 Cell::from(ci_span(&repo.ci)),
             ])
@@ -5627,6 +5618,7 @@ fn forge_span(forge: &str) -> Span<'static> {
     let color = match forge {
         "github" => theme::accent(),
         "gitlab" => theme::peach(),
+        "bitbucket" => theme::teal(),
         _ => theme::dim(),
     };
     Span::styled(forge.to_string(), Style::default().fg(color))

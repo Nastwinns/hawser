@@ -13,14 +13,6 @@
 version = 2
 yanked = "deny"
 ignore = [
-    # RUSTSEC-2023-0071 — "Marvin" timing sidechannel in `rsa`.
-    # `rsa` is pulled in only via octocrab's GitHub-App JWT authentication path
-    # (RS256 signing). haw authenticates with personal-access / OAuth tokens
-    # from the environment and never uses GitHub-App JWT auth, so this code
-    # path is dead in our build. No fixed release of `rsa` is available yet.
-    # Re-evaluate when `rsa` ships a patched version.
-    "RUSTSEC-2023-0071",
-
     # RUSTSEC-2024-0436 — `paste` is unmaintained (author archived the repo).
     # This is an "unmaintained", not a vulnerability, advisory. `paste` is a
     # compile-time proc-macro pulled in transitively via ratatui -> haw-tui;

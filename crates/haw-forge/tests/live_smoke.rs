@@ -70,7 +70,7 @@ fn github_token() -> Option<String> {
 /// GitHub rejects empty-bearer requests with 401, so a token is required.
 fn github() -> Option<GitHub> {
     match github_token() {
-        Some(tok) => Some(GitHub::new(tok).expect("construct GitHub forge")),
+        Some(tok) => Some(GitHub::new(tok)),
         None => {
             eprintln!(
                 "live_smoke: no GitHub token (GITHUB_TOKEN / GH_TOKEN / `gh auth token`) — \

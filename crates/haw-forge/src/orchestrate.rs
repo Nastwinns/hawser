@@ -243,15 +243,14 @@ pub fn statuses(
             out.push((entry.name.clone(), None));
             continue;
         };
-        let status = clone_url(ws, &entry.name).map_err(|_| ()).map_or_else(
-            |()| Err(RepoFailure::NoPr),
-            |url| {
+        let status = clone_url(ws, &entry.name)
+            .map_err(|_| RepoFailure::NoPr)
+            .and_then(|url| {
                 forges
                     .client_for(&url, forge_hint(ws, &entry.name))
                     .and_then(|forge| forge.pr_status(&url, number))
                     .map_err(RepoFailure::from)
-            },
-        );
+            });
         out.push((entry.name.clone(), Some(status)));
     }
     Ok(out)

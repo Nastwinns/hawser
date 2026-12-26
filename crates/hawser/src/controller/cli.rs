@@ -759,10 +759,16 @@ impl haw_tui::Controller for CliController {
                 path.display()
             )));
         }
-        // Pick the forge-specific pull ref: GitHub exposes `pull/N/head`,
-        // GitLab exposes `merge-requests/N/head`.
+        // GitHub and GitLab publish a ref per PR/MR, fetchable without a token;
+        // Bitbucket has none, so its API is asked for the source branch.
         let pull_ref = match forge_label(&ws, repo).as_str() {
             "gitlab" => format!("merge-requests/{number}/head"),
+            "bitbucket" => {
+                let (forge, url) = forge_for_repo(&ws, repo)?;
+                forge
+                    .pr_source_ref(&url, number)
+                    .map_err(std::io::Error::other)?
+            }
             _ => format!("pull/{number}/head"),
         };
         let branch = format!("haw-pr-{number}");

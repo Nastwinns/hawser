@@ -96,7 +96,7 @@ pub(crate) fn render_ci_status(status: haw_forge::CiStatus) -> &'static str {
     }
 }
 
-/// `github`/`gitlab`/`—` for a manifest repo, from its remote URL.
+/// `github`/`gitlab`/`bitbucket`/`—` for a manifest repo, from its remote URL.
 pub(crate) fn forge_label(ws: &Workspace, name: &str) -> String {
     ws.manifest
         .repos
