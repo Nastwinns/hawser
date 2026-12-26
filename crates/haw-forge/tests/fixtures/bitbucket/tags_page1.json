@@ -1,0 +1,16 @@
+{
+  "values": [
+    {
+      "name": "0.1.0",
+      "type": "tag"
+    },
+    {
+      "name": "0.1.1",
+      "type": "tag"
+    }
+  ],
+  "pagelen": 2,
+  "size": 39,
+  "page": 1,
+  "next": "https://api.bitbucket.org/2.0/repositories/atlassian/aws-s3-deploy/refs/tags?pagelen=2&page=2"
+}
