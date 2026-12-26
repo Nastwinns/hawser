@@ -1,0 +1,85 @@
+name: release-plz
+
+# 1. Every push to main opens or refreshes one release PR (version + CHANGELOG).
+# 2. Merging that PR publishes the crates, pushes the `vX.Y.Z` tag, and starts
+#    release.yml for the binaries, Homebrew and Scoop.
+#
+# crates.io uses trusted publishing (OIDC): no registry token is stored here.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.repository == 'Nastwinns/hawser'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+      actions: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - name: Publish crates and push the tag
+        id: release
+        uses: release-plz/action@657f8e1af14ddd2a742c9aa156dcf4074329f273 # v0.5.150
+        with:
+          command: release
+          version: "0.3.174"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      # A tag pushed with GITHUB_TOKEN does not trigger `on: push: tags`.
+      - name: Build binaries for the new tag
+        if: steps.release.outputs.releases_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASES: ${{ steps.release.outputs.releases }}
+        run: |
+          set -euo pipefail
+          TAG=$(jq -er '.[] | select(.package_name == "hawser") | .tag' <<<"$RELEASES")
+          gh workflow run release.yml -R "$GITHUB_REPOSITORY" --ref "$TAG" -f tag="$TAG"
+
+  release-pr:
+    if: github.repository == 'Nastwinns/hawser'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - name: Open or refresh the release PR
+        id: pr
+        uses: release-plz/action@657f8e1af14ddd2a742c9aa156dcf4074329f273 # v0.5.150
+        with:
+          command: release-pr
+          version: "0.3.174"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      # A PR opened with GITHUB_TOKEN does not trigger `on: pull_request`.
+      - name: Run the checks on the release PR
+        if: steps.pr.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.pr }}
+        run: |
+          set -euo pipefail
+          BRANCH=$(jq -er '.head_branch' <<<"$PR")
+          for workflow in ci.yml audit.yml; do
+            gh workflow run "$workflow" -R "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          done

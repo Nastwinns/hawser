@@ -13,6 +13,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
   schedule:
     # Mondays 07:00 UTC — catch advisories disclosed since the last push.
     - cron: "0 7 * * 1"

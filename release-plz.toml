@@ -1,0 +1,50 @@
+# One version, one `vX.Y.Z` tag and one CHANGELOG for the whole workspace.
+# Only the crates already on crates.io are published. `release_always = false`
+# means nothing is published until the release PR is merged.
+[workspace]
+release = false
+release_always = false
+git_release_enable = false
+git_tag_enable = false
+changelog_update = false
+semver_check = true
+
+[[package]]
+name = "hawser"
+release = true
+version_group = "hawser"
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+changelog_include = ["haw-core", "haw-git", "haw-forge", "haw-merge", "haw-tui", "haw-plugin"]
+
+[[package]]
+name = "haw-core"
+release = true
+version_group = "hawser"
+
+[[package]]
+name = "haw-git"
+release = true
+version_group = "hawser"
+
+[[package]]
+name = "haw-forge"
+release = true
+version_group = "hawser"
+
+[[package]]
+name = "haw-merge"
+release = true
+version_group = "hawser"
+
+[[package]]
+name = "haw-tui"
+release = true
+version_group = "hawser"
+
+[[package]]
+name = "haw-plugin"
+release = true
+version_group = "hawser"

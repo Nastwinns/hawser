@@ -47,3 +47,22 @@ To share a plugin with the community:
 
 We review plugin listings for a working link and a clear description — the plugin
 itself lives in your repo, not this one.
+
+## Releasing (maintainers)
+
+1. Every push to `main` opens or refreshes one release PR with the next version and
+   `CHANGELOG.md`.
+2. Merging it publishes the crates, pushes the `vX.Y.Z` tag, then runs `release.yml`
+   (binaries, Homebrew, Scoop). Nothing is published before that merge.
+
+- Commit prefixes pick the version: `fix:` and `feat:` bump the patch while on `0.x`;
+  `feat!:` or a breaking API change bumps the minor.
+- If a publish fails, re-run the failed `release-plz` job: crates already published are skipped.
+
+One-time setup:
+
+- GitHub, Settings → Actions → General: allow GitHub Actions to create pull requests.
+- crates.io, for each of `hawser`, `haw-core`, `haw-git`, `haw-forge`, `haw-merge`, `haw-tui`
+  and `haw-plugin`: Settings → Trusted Publishing, repository `Nastwinns/hawser`,
+  workflow `release-plz.yml`.
+- A new crate needs one manual `cargo publish` first, then an entry in `release-plz.toml`.
