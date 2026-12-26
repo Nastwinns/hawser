@@ -115,8 +115,10 @@ it never blocks.
   "root": "/path/to/workspace",
   "stack": "gateway",
   "repos": [
-    { "name": "kernel", "path": "/path/to/workspace/kernel", "rev": "v6.1.2", "groups": ["firmware"] },
-    { "name": "hal",    "path": "/path/to/workspace/hal",    "rev": "main",   "groups": ["firmware"] }
+    { "name": "kernel", "path": "/path/to/workspace/kernel", "rev": "v6.1.2",
+      "commit": "6f1e0c5d2b7a4983e1f0c6b5a4d3928170f5e6d7", "groups": ["firmware"], "deps": ["hal"] },
+    { "name": "hal", "path": "/path/to/workspace/hal", "rev": "main",
+      "commit": "b3a91d7c4e5f60718293a4b5c6d7e8f901234567", "groups": ["firmware"], "deps": [] }
   ]
 }
 ```
@@ -133,8 +135,11 @@ Let's read it field by field:
   - **`name`** — the repo's short name (`kernel`, `hal`).
   - **`path`** — its absolute on-disk location. This is the important one: to run `git diff`
     or `git commit` on a repo, you shell out into this `path`.
-  - **`rev`** — the pinned revision (a tag like `v6.1.2` or a branch like `main`).
+  - **`rev`** — the revision written in the manifest (a tag like `v6.1.2` or a branch like `main`).
+  - **`commit`** — the exact commit pinned by `haw.lock`, or `null` when the repo is not locked.
+    Use this one, never `rev`, to record what shipped.
   - **`groups`** — the groups the repo belongs to (`["firmware"]`).
+  - **`deps`** — the repos this one depends on, as declared in the manifest.
 
 **Run outside a workspace**, the context degrades to just `{"schema": "haw.plugin/1"}` — no
 `root`, no `repos`. A well-behaved plugin checks whether `root` and `repos` are present and

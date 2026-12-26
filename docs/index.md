@@ -51,9 +51,9 @@ one binary:
   for a repo's diff, a PR's checks, or a CI run's live progress, then act from the
   keyboard. Fuzzy filter, marks + bulk actions, a problems-only view, drift highlights,
   a command bar, and six themes.
-- **Govern.** SBOM (CycloneDX + SPDX), SLSA/in-toto provenance, cosign/minisign
-  signatures, lifecycle **hooks**, a secret/hygiene **gate**, and `evidence` bundles for
-  qualification.
+- **Govern.** `haw evidence` bundles the lock with an SBOM (CycloneDX + SPDX) and
+  SLSA/in-toto provenance of the pinned repos; lifecycle **hooks**, and plugins for
+  cosign/minisign signing and a secret/hygiene **gate**.
 
 ## Extend it
 

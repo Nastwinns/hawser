@@ -196,3 +196,60 @@ fn lockfile_is_deterministic_and_lf_only() {
     assert!(text.ends_with('\n'));
     assert!(text.contains("version = 1"));
 }
+
+#[test]
+fn evidence_bundle_carries_sbom_and_provenance_of_the_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(tmp.path());
+    assert_eq!(haw(&ws, &["sync"]).1, 0);
+    let bundle = |dir: &str| {
+        assert_eq!(haw(&ws, &["evidence", "--out", "e.tar.gz"]).1, 0);
+        let dir = tmp.path().join(dir);
+        std::fs::create_dir(&dir).unwrap();
+        let status = Command::new("tar")
+            .args(["-xzf", "../gateway/e.tar.gz"])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        move |name: &str| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap()
+        }
+    };
+
+    let read = bundle("clean");
+    let head = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(ws.join("kernel"))
+        .output()
+        .unwrap();
+    let head = String::from_utf8(head.stdout).unwrap();
+    assert_eq!(
+        read("sbom.cdx.json")["components"][0]["version"],
+        head.trim(),
+        "the exact commit, not the branch name"
+    );
+    assert_eq!(read("sbom.spdx.json")["spdxVersion"], "SPDX-2.3");
+    let provenance = read("provenance.json");
+    let covered: Vec<_> = provenance["subject"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    for file in [
+        "haw.lock",
+        "haw.toml",
+        "sbom.cdx.json",
+        "sbom.spdx.json",
+        "status.json",
+    ] {
+        assert!(covered.contains(&file), "{file} missing from {covered:?}");
+    }
+    let matches = "/predicate/buildDefinition/internalParameters/treeMatchesLock";
+    assert_eq!(provenance.pointer(matches).unwrap(), true);
+
+    std::fs::write(ws.join("hal").join("scratch.txt"), "wip\n").unwrap();
+    let provenance = bundle("dirty")("provenance.json");
+    assert_eq!(provenance.pointer(matches).unwrap(), false);
+}

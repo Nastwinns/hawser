@@ -204,9 +204,9 @@ msgstr ""
 
 #: ./index.md:54
 msgid ""
-"**Govern.** SBOM (CycloneDX + SPDX), SLSA/in-toto provenance, "
-"cosign/minisign signatures, lifecycle **hooks**, a secret/hygiene **gate**, "
-"and `evidence` bundles for qualification."
+"**Govern.** `haw evidence` bundles the lock with an SBOM (CycloneDX + SPDX) "
+"and SLSA/in-toto provenance of the pinned repos; lifecycle **hooks**, and "
+"plugins for cosign/minisign signing and a secret/hygiene **gate**."
 msgstr ""
 
 #: ./index.md:58
@@ -3946,7 +3946,9 @@ msgstr ""
 #: ./learn/07-going-to-production.md:185
 msgid ""
 "And when someone asks \"what exactly shipped?\", `haw evidence` bundles the "
-"manifest, the lock, the audit log, and status into one archive:"
+"manifest, the lock, an SBOM and a provenance statement of the pinned repos, "
+"the audit log, and status into one archive, with no plugin needed (it is not "
+"signed: sign it with your own key):"
 msgstr ""
 
 #: ./learn/07-going-to-production.md:196
@@ -3996,7 +3998,7 @@ msgid "**ISO 26262 / DO-178C**"
 msgstr ""
 
 #: ./learn/07-going-to-production.md:207
-msgid "`haw evidence` bundle + SBOM + provenance from the governance plugins"
+msgid "`haw evidence` bundle (lock + SBOM + provenance + audit log + status)"
 msgstr ""
 
 #: ./learn/07-going-to-production.md:208 ./DOMAINS.md:145
@@ -4483,12 +4485,23 @@ msgstr ""
 
 #: ./learn/08-build-a-plugin-mcp.md:136
 msgid ""
-"**`rev`** — the pinned revision (a tag like `v6.1.2` or a branch like "
-"`main`)."
+"**`rev`** — the revision written in the manifest (a tag like `v6.1.2` or a "
+"branch like `main`)."
+msgstr ""
+
+#: learn/08-build-a-plugin-mcp.md:139
+msgid ""
+"**`commit`** — the exact commit pinned by `haw.lock`, or `null` when the repo"
+" is not locked. Use this one, never `rev`, to record what shipped."
 msgstr ""
 
 #: ./learn/08-build-a-plugin-mcp.md:137
 msgid "**`groups`** — the groups the repo belongs to (`[\"firmware\"]`)."
+msgstr ""
+
+#: learn/08-build-a-plugin-mcp.md:142
+msgid ""
+"**`deps`** — the repos this one depends on, as declared in the manifest."
 msgstr ""
 
 #: ./learn/08-build-a-plugin-mcp.md:139
@@ -6663,8 +6676,7 @@ msgstr ""
 
 #: ./DOMAINS.md:144
 msgid ""
-"`haw evidence` bundles (manifest + lock + audit + status) plus SBOM + "
-"provenance from the governance plugins"
+"`haw evidence` bundles (manifest + lock + SBOM + provenance + audit + status)"
 msgstr ""
 
 #: ./DOMAINS.md:145
@@ -7808,13 +7820,13 @@ msgstr ""
 
 #: ./ARCHITECTURE.md:241
 msgid ""
-"**The lock is the proof/audit artifact.** It is deterministic and LF-only — "
-"a golden test "
+"**The lock is the proof/audit artifact.** It is deterministic and LF-only — a"
+" golden test "
 "(`hawser/tests/golden.rs::lockfile_is_deterministic_and_lf_only`) asserts "
 "identical bytes across two runs on the same inputs, no CRLF, trailing "
 "newline. That determinism is what makes the lock committable and diffable as "
-"a build-provenance record; `haw-compliance` and `haw-artifact` consume the "
-"pinned `rev`s directly to emit SBOMs and SLSA provenance."
+"a build-provenance record; `haw-compliance` and `haw-artifact` receive the "
+"locked `commit`s to emit SBOMs and SLSA provenance."
 msgstr ""
 
 #: ./ARCHITECTURE.md:248
@@ -8201,7 +8213,9 @@ msgid "`haw evidence`"
 msgstr ""
 
 #: ./CLI-DESIGN.md:46
-msgid "bundle SBOM / provenance / signatures into `haw-evidence.tar.gz`"
+msgid ""
+"bundle lock / SBOM / provenance / audit log into `haw-evidence.tar.gz` "
+"(unsigned)"
 msgstr ""
 
 #: ./CLI-DESIGN.md:47
@@ -9407,10 +9421,10 @@ msgstr ""
 
 #: ./EXTENDING.md:77
 msgid ""
-"Every read command (`status`, `tree`, `change status`, `verify`, `evidence`) "
-"offers `--format json` with a stable, versioned schema, plus stable exit "
-"codes. This is what CI, dashboards, and plugins consume. The TUI is for "
-"humans; JSON is for machines."
+"Every read command (`status`, `tree`, `change status`, `verify`) offers "
+"`--format json` with a stable, versioned schema, plus stable exit codes. This"
+" is what CI, dashboards, and plugins consume. The TUI is for humans; JSON is "
+"for machines."
 msgstr ""
 
 #: ./EXTENDING.md:83
@@ -9575,7 +9589,7 @@ msgid "3.5 Evidence in the release pipeline"
 msgstr ""
 
 #: ./EXTENDING.md:148
-msgid "# baseline + SBOM + provenance + tool config record\n"
+msgid "# baseline + SBOM + provenance + audit log + status\n"
 msgstr ""
 
 #: ./EXTENDING.md:150
@@ -9654,11 +9668,9 @@ msgstr ""
 #: ./EXTENDING.md:176
 msgid ""
 "Additions to the phased plan in [ARCHITECTURE.md §6](ARCHITECTURE.md); each "
-"item is scoped to keep core small and push integrations to the edges. Status "
-"as of 2026-07-15: everything below is shipped except the OAuth device-flow "
-"login (deferred — ARCHITECTURE DR-14) and the full `haw evidence` "
-"SBOM/provenance payload (today's bundle: manifest, lock, audit log, status "
-"JSON, tool record)."
+"item is scoped to keep core small and push integrations to the edges. "
+"Everything below is shipped except the OAuth device-flow login (deferred — "
+"ARCHITECTURE DR-14)."
 msgstr ""
 
 #: ./EXTENDING.md:182
@@ -9925,7 +9937,17 @@ msgid "`repos[]`"
 msgstr ""
 
 #: ./PLUGINS.md:58
-msgid "Resolved repos: `name`, absolute `path`, `rev`, and `groups`."
+msgid ""
+"Repos: `name`, absolute `path`, `rev` (as written in the manifest: may be a "
+"branch), `commit` (pinned by `haw.lock`, `null` when not locked), `groups`, "
+"and `deps`."
+msgstr ""
+
+#: PLUGINS.md:63
+msgid ""
+"To record what shipped, use `commit`, never `rev`, and refuse to run when it "
+"is `null`. `commit` and `deps` are additions to `haw.plugin/1`: the other "
+"fields keep their meaning, so existing plugins still work."
 msgstr ""
 
 #: ./PLUGINS.md:60
@@ -10412,9 +10434,9 @@ msgstr ""
 #: ./PLUGINS.md:299
 msgid ""
 "Plugins rarely need to re-derive fleet state: haw's read commands already "
-"speak JSON. Every read command (`status`, `tree`, `change status`, `verify`, "
-"`evidence`) offers `--format json` with a stable, versioned schema and "
-"stable exit codes. Shell out to haw and parse it:"
+"speak JSON. Every read command (`status`, `tree`, `change status`, `verify`) "
+"offers `--format json` with a stable, versioned schema and stable exit codes."
+" Shell out to haw and parse it:"
 msgstr ""
 
 #: ./PLUGINS.md:305
@@ -10847,6 +10869,14 @@ msgid ""
 "final determination in their plan (PSAC, safety plan, SEooC assumptions)."
 msgstr ""
 
+#: COMPLIANCE.md:14
+msgid ""
+"**This is a specification, not a feature list.** Not implemented yet, among "
+"others: commit/tag signature verification (§5.1), a signed lockfile (§5.2), "
+"and SBOMs that look inside each repo (§4: today the SBOM lists the pinned "
+"repos themselves)."
+msgstr ""
+
 #: ./COMPLIANCE.md:16
 msgid "1. Where hawser sits in the lifecycle"
 msgstr ""
@@ -11081,9 +11111,11 @@ msgstr ""
 
 #: ./COMPLIANCE.md:102
 msgid ""
-"**Evidence bundle.** `haw evidence` emits: baseline (lock) + SBOM + "
-"provenance attestation + tool configuration record, as one signed archive "
-"for the cert data package."
+"**Evidence bundle.** `haw evidence` emits: baseline (manifest + lock) + SBOM "
+"+ provenance statement + audit log + status + tool version, as one archive "
+"for the cert data package. The provenance records the SHA-256 of every other "
+"file. The archive is not signed: sign it with your own key, for example with "
+"`cosign sign-blob`."
 msgstr ""
 
 #: ./COMPLIANCE.md:105
@@ -11471,9 +11503,9 @@ msgstr ""
 
 #: ./COMPLIANCE.md:245
 msgid ""
-"**Machine-readable output.** `--format json` on status/verify/graph/evidence "
-"so pipelines can capture and diff cert evidence automatically. Stable, "
-"versioned schemas."
+"**Machine-readable output.** `--format json` on status/verify/tree so "
+"pipelines can capture and diff cert evidence automatically; the evidence "
+"bundle itself holds JSON files. Stable, versioned schemas."
 msgstr ""
 
 #: ./COMPLIANCE.md:247
@@ -11825,4 +11857,3 @@ msgid ""
 "use GitHub private vulnerability reporting or email the maintainer. Do "
 "**not** open a public issue for security problems."
 msgstr ""
-

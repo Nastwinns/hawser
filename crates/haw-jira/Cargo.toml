@@ -12,7 +12,7 @@ name = "haw-jira"
 path = "src/main.rs"
 
 [dependencies]
-haw-core.workspace = true
+haw-plugin.workspace = true
 anyhow.workspace = true
 reqwest.workspace = true
 serde.workspace = true

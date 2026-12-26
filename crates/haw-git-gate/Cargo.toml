@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-serde.workspace = true
+haw-plugin.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

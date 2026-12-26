@@ -183,7 +183,8 @@ gate       = ["pre-request"]   # secret/hygiene gate blocks a bad PR before it o
 - **Signing** — cosign/minisign signatures so consumers can verify authenticity.
 
 And when someone asks "what exactly shipped?", `haw evidence` bundles the manifest, the
-lock, the audit log, and status into one archive:
+lock, an SBOM and a provenance statement of the pinned repos, the audit log, and status into
+one archive, with no plugin needed (it is not signed: sign it with your own key):
 
 ```bash
 haw evidence --out haw-evidence.tar.gz
@@ -204,7 +205,7 @@ above *are* your evidence, because they're grounded in the pinned lock:
 |---|---|
 | **Automotive SPICE** | `haw-aspice` emits repo → pinned SHA → process-area traceability |
 | **MISRA C** | `haw-misra` runs `cppcheck --addon=misra` fleet-wide as a `pre-request` gate |
-| **ISO 26262 / DO-178C** | `haw evidence` bundle + SBOM + provenance from the governance plugins |
+| **ISO 26262 / DO-178C** | `haw evidence` bundle (lock + SBOM + provenance + audit log + status) |
 | **AUTOSAR ARXML** | config repos pinned to exact SHAs in `haw.lock`, versioned with the code |
 
 The reproducible lock is the foundation: it makes "the baseline that was live in March"

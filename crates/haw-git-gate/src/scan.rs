@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::report::Finding;
+use haw_plugin::Finding;
 
 /// Whether `gitleaks` is available on `PATH`.
 pub fn gitleaks_available() -> bool {

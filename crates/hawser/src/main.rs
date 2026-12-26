@@ -14,9 +14,11 @@ use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
 #[cfg(test)]
 use haw_core::change;
+use haw_core::evidence::{Baseline, timestamp};
 use haw_core::git::GitBackend;
+use haw_core::lock::Lockfile;
 use haw_core::manifest::{ManifestLoader, TomlLoader, edit, import};
-use haw_core::plugin::{self, Dispatch, ProcessRunner, RepoContext};
+use haw_core::plugin::{self, Dispatch, ProcessRunner};
 use haw_core::workspace::{CloneTuning, MANIFEST_FILE, RepoStatus, Workspace};
 use haw_core::{audit, hooks, resolver};
 use haw_forge::Tokens;
@@ -345,11 +347,15 @@ Examples:
         #[command(subcommand)]
         command: HooksCommand,
     },
-    /// Bundle baseline evidence (manifest, lock, audit log, status) for audits.
+    /// Bundle baseline evidence (lock, SBOM, provenance, audit log, status) for audits.
+    ///
+    /// The SBOM lists the locked repos, not the dependencies inside them. The
+    /// bundle is not signed: sign the archive with the tool of your choice.
     #[command(after_help = "\
 Examples:
   $ haw evidence                        bundle into ./haw-evidence.tar.gz
-  $ haw evidence --out release.tar.gz    choose the output archive path")]
+  $ haw evidence --out release.tar.gz    choose the output archive path
+  $ cosign sign-blob --bundle haw-evidence.sigstore.json haw-evidence.tar.gz    sign it")]
     Evidence {
         /// Output archive path.
         #[arg(long, default_value = "haw-evidence.tar.gz")]
@@ -1897,6 +1903,44 @@ fn hooks_list() -> Result<()> {
     Ok(())
 }
 
+/// Add the SBOMs to the staged bundle, then the provenance that covers every
+/// staged file. All of it is read from the staged lock.
+fn write_attestations(ws: &Workspace, staging: &Path, tree_matches_lock: bool) -> Result<()> {
+    let sha256 = |path: &Path| -> Result<String> {
+        let digest = ring::digest::digest(&ring::digest::SHA256, &std::fs::read(path)?);
+        Ok(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect())
+    };
+    let created = timestamp().context("SOURCE_DATE_EPOCH is not a number of seconds")?;
+    let lock_path = staging.join("haw.lock");
+    let baseline = Baseline {
+        context: &plugin::context(ws, None)?,
+        lock: &Lockfile::load(&lock_path)?,
+        lock_sha256: &sha256(&lock_path)?,
+        tool_version: env!("CARGO_PKG_VERSION"),
+        created: &created,
+    };
+    let write = |name: &str, doc: &serde_json::Value| -> Result<()> {
+        std::fs::write(staging.join(name), serde_json::to_string_pretty(doc)?)?;
+        Ok(())
+    };
+    write("sbom.cdx.json", &baseline.cyclonedx())?;
+    write("sbom.spdx.json", &baseline.spdx())?;
+
+    let mut subjects = Vec::new();
+    for entry in std::fs::read_dir(staging)? {
+        let entry = entry?;
+        subjects.push((
+            entry.file_name().to_string_lossy().into_owned(),
+            sha256(&entry.path())?,
+        ));
+    }
+    subjects.sort();
+    write(
+        "provenance.json",
+        &baseline.provenance(&subjects, tree_matches_lock),
+    )
+}
+
 fn evidence(out: &Path) -> Result<()> {
     let ws = open_workspace()?;
     let staging = ws.state_dir().join("evidence");
@@ -1924,6 +1968,17 @@ fn evidence(out: &Path) -> Result<()> {
             "version": env!("CARGO_PKG_VERSION"),
         }))?,
     )?;
+    if ws.lock_path().exists() {
+        let context = plugin::context(&ws, None)?;
+        let tree_matches_lock = context.unlocked().is_empty()
+            && !statuses.iter().any(|s| s.missing || s.dirty || s.drift);
+        if !tree_matches_lock {
+            eprintln!("warning: the tree does not match haw.lock; the evidence describes the lock");
+        }
+        write_attestations(&ws, &staging, tree_matches_lock)?;
+    } else {
+        eprintln!("warning: no haw.lock, so no SBOM or provenance — run `haw lock` first");
+    }
 
     let status = std::process::Command::new("tar")
         .arg("-czf")
@@ -1971,19 +2026,7 @@ pub(crate) fn fire_phase(
         return Ok(());
     }
 
-    let repos: Vec<RepoContext> = ws
-        .manifest
-        .repos
-        .iter()
-        .map(|(name, repo)| RepoContext {
-            name: name.clone(),
-            path: ws.root.join(repo.checkout_path(name)),
-            rev: repo.rev.clone(),
-            groups: repo.groups.clone(),
-        })
-        .collect();
-    let mut context =
-        plugin::phase_context(&ws.root, ws.current_stack().as_deref(), &repos, hook.name());
+    let mut context = serde_json::to_value(plugin::context(ws, Some(hook.name()))?)?;
     if let (Some(obj), serde_json::Value::Object(extra)) = (context.as_object_mut(), extra) {
         for (key, value) in extra {
             obj.entry(key).or_insert(value);
@@ -3075,17 +3118,7 @@ fn plugin(args: &[String]) -> Result<ExitCode> {
     };
     let binary = format!("haw-{name}");
     let context = match open_workspace() {
-        Ok(ws) => json!({
-            "schema": "haw.plugin/1",
-            "root": ws.root.to_string_lossy(),
-            "stack": ws.current_stack(),
-            "repos": ws.manifest.repos.iter().map(|(repo_name, repo)| json!({
-                "name": repo_name,
-                "path": ws.root.join(repo.checkout_path(repo_name)).to_string_lossy(),
-                "rev": repo.rev,
-                "groups": repo.groups,
-            })).collect::<Vec<_>>(),
-        }),
+        Ok(ws) => serde_json::to_value(plugin::context(&ws, None)?)?,
         Err(_) => json!({"schema": "haw.plugin/1"}),
     };
 
@@ -3215,18 +3248,10 @@ pub(crate) fn render_plugin_panel(ws: &Workspace, name: &str) -> std::io::Result
         return Ok(not_installed_hint(name));
     }
 
-    let context = json!({
-        "schema": "haw.plugin/1",
-        "intent": "render",
-        "root": ws.root.to_string_lossy(),
-        "stack": ws.current_stack(),
-        "repos": ws.manifest.repos.iter().map(|(repo_name, repo)| json!({
-            "name": repo_name,
-            "path": ws.root.join(repo.checkout_path(repo_name)).to_string_lossy(),
-            "rev": repo.rev,
-            "groups": repo.groups,
-        })).collect::<Vec<_>>(),
-    });
+    let mut context = plugin::context(ws, None)
+        .map_err(std::io::Error::other)
+        .and_then(|context| Ok(serde_json::to_value(context)?))?;
+    context["intent"] = json!("render");
     let body = context.to_string();
 
     let spawned = std::process::Command::new(&binary)

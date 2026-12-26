@@ -45,7 +45,7 @@ Against a real (credentialed) clone of these repos you would:
 $ haw sync --stack gateway-ecu     # clone the pinned baseline, write haw.lock
 $ haw build --group baseline        # compile bsw + mcal with their cmake/make cmds
 $ haw build                         # then the ECU apps, in dependency order
-$ haw evidence                      # bundle manifest + lock + status for the audit
+$ haw evidence                      # bundle lock + SBOM + provenance + status for the audit
 $ haw verify                        # CI gate: fail (exit 3) if disk drifts from lock
 ```
 

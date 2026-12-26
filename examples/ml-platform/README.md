@@ -36,7 +36,7 @@ $ haw tree --manifest examples/ml-platform/haw.toml
 $ haw sync --stack serving        # clone the pinned pipeline + model + infra
 $ haw build --group data          # dvc repro the pipeline
 $ haw test                        # pytest + model eval + terraform validate
-$ haw evidence                    # bundle manifest+lock+status: which SHAs shipped
+$ haw evidence                    # bundle lock+SBOM+provenance: which SHAs shipped
 ```
 
 See also: [`../microservices`](../microservices/) and the

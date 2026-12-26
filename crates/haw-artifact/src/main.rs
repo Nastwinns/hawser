@@ -12,17 +12,12 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use serde::{Deserialize, Serialize};
+use haw_plugin::{Artifact, Context, Finding, Report};
 use serde_json::{Value, json};
 
-/// Schema identifier for the input plugin context.
-const INPUT_SCHEMA: &str = "haw.plugin/1";
-/// Schema identifier for the emitted plugin report.
-const REPORT_SCHEMA: &str = "haw.plugin.report/1";
 /// Plugin name reported in the output.
 const PLUGIN_NAME: &str = "haw-artifact";
 /// in-toto Statement type URI.
@@ -31,90 +26,6 @@ const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 const PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
 /// Default output directory for produced artifacts.
 const DEFAULT_OUT: &str = ".haw/provenance";
-
-/// A single repository material drawn from the plugin context.
-#[derive(Debug, Clone, Deserialize)]
-struct Repo {
-    name: String,
-    path: String,
-    rev: String,
-    #[serde(default)]
-    groups: Vec<String>,
-}
-
-/// The decoded `haw.plugin/1` context.
-#[derive(Debug, Clone, Deserialize)]
-struct Context {
-    root: String,
-    #[serde(default)]
-    stack: Option<String>,
-    #[serde(default)]
-    repos: Vec<Repo>,
-}
-
-/// A finding surfaced in the report (severity is one of `info`, `warn`, `error`).
-#[derive(Debug, Clone, Serialize)]
-struct Finding {
-    severity: String,
-    message: String,
-}
-
-impl Finding {
-    /// Builds a `warn`-level finding.
-    fn warn(message: impl Into<String>) -> Self {
-        Finding {
-            severity: "warn".into(),
-            message: message.into(),
-        }
-    }
-
-    /// Builds an `error`-level finding.
-    fn error(message: impl Into<String>) -> Self {
-        Finding {
-            severity: "error".into(),
-            message: message.into(),
-        }
-    }
-
-    /// Builds an `info`-level finding.
-    fn info(message: impl Into<String>) -> Self {
-        Finding {
-            severity: "info".into(),
-            message: message.into(),
-        }
-    }
-}
-
-/// An artifact produced by the plugin (`kind` is `provenance` or `signature`).
-#[derive(Debug, Clone, Serialize)]
-struct Artifact {
-    path: String,
-    kind: String,
-}
-
-/// The accumulated result of a run, serialized as `haw.plugin.report/1`.
-#[derive(Debug, Default)]
-struct Report {
-    ok: bool,
-    summary: String,
-    artifacts: Vec<Artifact>,
-    findings: Vec<Finding>,
-}
-
-impl Report {
-    /// Renders the report as a `haw.plugin.report/1` JSON value.
-    fn to_json(&self, phase: Option<&str>) -> Value {
-        json!({
-            "schema": REPORT_SCHEMA,
-            "plugin": PLUGIN_NAME,
-            "phase": phase,
-            "ok": self.ok,
-            "summary": self.summary,
-            "artifacts": self.artifacts,
-            "findings": self.findings,
-        })
-    }
-}
 
 /// Parsed command-line arguments.
 #[derive(Debug, Default)]
@@ -134,6 +45,7 @@ enum ArtifactError {
     Io(String),
     Parse(String),
     Digest(String),
+    Unlocked(String),
 }
 
 impl std::fmt::Display for ArtifactError {
@@ -143,6 +55,9 @@ impl std::fmt::Display for ArtifactError {
             ArtifactError::Io(m) => write!(f, "io error: {m}"),
             ArtifactError::Parse(m) => write!(f, "parse error: {m}"),
             ArtifactError::Digest(m) => write!(f, "digest error: {m}"),
+            ArtifactError::Unlocked(m) => {
+                write!(f, "no locked commit for {m}; run `haw lock` first")
+            }
         }
     }
 }
@@ -176,13 +91,11 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(code) => code,
         Err(err) => {
-            let report = Report {
-                ok: false,
-                summary: format!("{err}"),
-                artifacts: Vec::new(),
-                findings: vec![Finding::error(format!("{err}"))],
-            };
-            print_report(&report, None);
+            let report = Report::new(PLUGIN_NAME, haw_plugin::phase_arg(&args).as_deref())
+                .ok(false)
+                .summary(err.to_string())
+                .finding("error", err.to_string());
+            print_report(&report);
             ExitCode::FAILURE
         }
     }
@@ -196,12 +109,11 @@ fn run(args: &[String]) -> Result<ExitCode, ArtifactError> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let phase = cli.phase.clone();
-
     if let Some(prov_path) = cli.verify.clone() {
         let ctx = read_context()?;
-        let report = verify(&ctx, &prov_path)?;
-        print_report(&report, phase.as_deref());
+        let mut report = verify(&ctx, &prov_path)?;
+        report.phase = cli.phase;
+        print_report(&report);
         return Ok(if report.ok {
             ExitCode::SUCCESS
         } else {
@@ -211,7 +123,7 @@ fn run(args: &[String]) -> Result<ExitCode, ArtifactError> {
 
     let ctx = read_context()?;
     let report = generate(&ctx, &cli)?;
-    print_report(&report, phase.as_deref());
+    print_report(&report);
     Ok(if report.ok {
         ExitCode::SUCCESS
     } else {
@@ -259,33 +171,21 @@ fn take_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, Arti
     Ok(v.clone())
 }
 
-/// Reads and decodes the `haw.plugin/1` context from `HAW_JSON` or stdin.
+/// Reads the context, refusing one whose repos are not all locked: a statement
+/// must name exact commits, never a branch.
 fn read_context() -> Result<Context, ArtifactError> {
-    let raw = match env::var("HAW_JSON") {
-        Ok(v) if !v.trim().is_empty() => v,
-        _ => {
-            let mut buf = String::new();
-            std::io::stdin()
-                .read_to_string(&mut buf)
-                .map_err(|e| ArtifactError::Io(format!("reading stdin: {e}")))?;
-            buf
-        }
-    };
-    parse_context(&raw)
+    let ctx = Context::load().map_err(|e| ArtifactError::Parse(e.to_string()))?;
+    require_locked(&ctx)?;
+    Ok(ctx)
 }
 
-/// Parses a `haw.plugin/1` context from a raw JSON string.
-fn parse_context(raw: &str) -> Result<Context, ArtifactError> {
-    let value: Value = serde_json::from_str(raw)
-        .map_err(|e| ArtifactError::Parse(format!("invalid context JSON: {e}")))?;
-    let schema = value.get("schema").and_then(Value::as_str).unwrap_or("");
-    if schema != INPUT_SCHEMA {
-        return Err(ArtifactError::Parse(format!(
-            "unexpected context schema: expected {INPUT_SCHEMA}, got {schema}"
-        )));
+/// Fails when a repo has no locked commit.
+fn require_locked(ctx: &Context) -> Result<(), ArtifactError> {
+    let unlocked = ctx.unlocked();
+    if unlocked.is_empty() {
+        return Ok(());
     }
-    serde_json::from_value(value)
-        .map_err(|e| ArtifactError::Parse(format!("malformed context: {e}")))
+    Err(ArtifactError::Unlocked(unlocked.join(", ")))
 }
 
 /// Reads the optional `SOURCE_DATE_EPOCH` value, if it parses as an integer.
@@ -419,7 +319,7 @@ fn build_statement_with(
         materials.push(json!({
             "uri": format!("git+file://{}", repo.path),
             "name": repo.name,
-            "digest": { "sha1": repo.rev },
+            "digest": { "sha1": repo.commit },
             "groups": repo.groups,
         }));
     }
@@ -484,10 +384,7 @@ fn sort_value(value: &Value) -> Value {
 
 /// Generates the provenance statement, writes outputs, and optionally signs.
 fn generate(ctx: &Context, cli: &Cli) -> Result<Report, ArtifactError> {
-    let mut report = Report {
-        ok: true,
-        ..Report::default()
-    };
+    let mut report = Report::new(PLUGIN_NAME, cli.phase.as_deref());
 
     let out_dir = cli
         .out
@@ -605,12 +502,9 @@ fn append_ext(path: &Path, ext: &str) -> PathBuf {
 /// Verifies an existing provenance statement against the current context and disk.
 ///
 /// This is the fail-closed admission gate: material SHAs must match the pinned context
-/// revisions and every subject digest must match the file currently on disk.
+/// commits and every subject digest must match the file currently on disk.
 fn verify(ctx: &Context, prov_path: &Path) -> Result<Report, ArtifactError> {
-    let mut report = Report {
-        ok: true,
-        ..Report::default()
-    };
+    let mut report = Report::new(PLUGIN_NAME, None);
 
     let raw = std::fs::read_to_string(prov_path)
         .map_err(|e| ArtifactError::Io(format!("reading {}: {e}", prov_path.display())))?;
@@ -620,7 +514,7 @@ fn verify(ctx: &Context, prov_path: &Path) -> Result<Report, ArtifactError> {
     let expected: BTreeMap<String, String> = ctx
         .repos
         .iter()
-        .map(|r| (r.name.clone(), r.rev.clone()))
+        .map(|r| (r.name.clone(), r.commit.clone().unwrap_or_default()))
         .collect();
 
     let materials = statement
@@ -730,14 +624,8 @@ fn resolve_subject(base: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Prints the report as `haw.plugin.report/1` JSON to stdout.
-fn print_report(report: &Report, phase: Option<&str>) {
-    let value = report.to_json(phase);
-    match serde_json::to_string_pretty(&value) {
-        Ok(text) => println!("{text}"),
-        Err(_) => println!(
-            "{{\"schema\":\"{REPORT_SCHEMA}\",\"plugin\":\"{PLUGIN_NAME}\",\"ok\":false,\"summary\":\"failed to serialize report\"}}"
-        ),
-    }
+fn print_report(report: &Report) {
+    report.emit();
 }
 
 #[cfg(test)]
@@ -745,27 +633,33 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use haw_plugin::Repo;
     use std::io::Write;
     use tempfile::tempdir;
 
     fn fake_context() -> Context {
         Context {
-            root: "/root".to_string(),
+            root: Some("/root".to_string()),
             stack: Some("default".to_string()),
             repos: vec![
                 Repo {
                     name: "beta".to_string(),
                     path: "/repos/beta".to_string(),
-                    rev: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
+                    rev: "main".to_string(),
+                    commit: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string()),
                     groups: vec!["core".to_string()],
+                    ..Repo::default()
                 },
                 Repo {
                     name: "alpha".to_string(),
                     path: "/repos/alpha".to_string(),
-                    rev: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+                    rev: "main".to_string(),
+                    commit: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
                     groups: vec![],
+                    ..Repo::default()
                 },
             ],
+            ..Context::default()
         }
     }
 
@@ -777,19 +671,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_context_rejects_wrong_schema() {
-        let raw = r#"{"schema":"other/1","root":"/x","repos":[]}"#;
-        assert!(parse_context(raw).is_err());
-    }
-
-    #[test]
-    fn parse_context_accepts_contract() {
-        let raw = r#"{"schema":"haw.plugin/1","root":"/x","stack":null,
-            "repos":[{"name":"a","path":"/a","rev":"deadbeef","groups":["g"]}]}"#;
-        let ctx = parse_context(raw).expect("parse");
-        assert_eq!(ctx.root, "/x");
-        assert_eq!(ctx.repos.len(), 1);
-        assert_eq!(ctx.repos[0].rev, "deadbeef");
+    fn an_unlocked_repo_is_refused_not_recorded_as_its_branch() {
+        let mut ctx = fake_context();
+        assert!(require_locked(&ctx).is_ok());
+        ctx.repos[0].commit = None;
+        let err = require_locked(&ctx).expect_err("must refuse");
+        assert!(err.to_string().contains("beta"), "{err}");
     }
 
     #[test]
@@ -818,9 +705,9 @@ mod tests {
         for repo in &ctx.repos {
             let found = materials.iter().any(|m| {
                 m["name"].as_str() == Some(repo.name.as_str())
-                    && m["digest"]["sha1"].as_str() == Some(repo.rev.as_str())
+                    && m["digest"]["sha1"].as_str() == repo.commit.as_deref()
             });
-            assert!(found, "material {} with its rev present", repo.name);
+            assert!(found, "material {} with its commit present", repo.name);
         }
     }
 
@@ -856,12 +743,12 @@ mod tests {
         let prov = dir.path().join("provenance.json");
         std::fs::write(&prov, text).expect("write prov");
 
-        ctx.repos[0].rev = "ffffffffffffffffffffffffffffffffffffffff".to_string();
+        ctx.repos[0].commit = Some("f".repeat(40));
 
         let report = verify(&ctx, &prov).expect("verify runs");
         assert!(!report.ok, "verify must fail-closed on material mismatch");
         assert!(
-            report.findings.iter().any(|f| f.severity == "error"),
+            report.findings.iter().any(|f| f.level == "error"),
             "expected an error finding"
         );
     }
