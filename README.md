@@ -150,8 +150,12 @@ across ECUs, a fleet of microservices, an ML platform's model + pipeline + servi
 Terraform/Helm modules, an app and its SDK. The loop is identical everywhere; only the
 repos and commands differ.
 
-Every existing tool solves one slice and gives up another — Google `repo` and Zephyr
-`west` check out from a manifest but skip the lockfile and lean on Python and symlinks;
+Every existing tool solves one slice and gives up another. Google `repo` and Zephyr
+`west` can pin every repo to a SHA, but as a separate step
+([`repo manifest -r`](https://gerrit.googlesource.com/git-repo/+/refs/heads/stable/man/repo-manifest.1),
+[`west manifest --freeze`](https://docs.zephyrproject.org/west/latest/manifest.html#freezing-manifests));
+`haw sync` writes the lockfile itself and `haw verify` fails CI on drift. Both also need
+Python, and neither opens linked PR/MRs across GitHub, GitLab and Bitbucket.
 RepoFleet drives PR flow but not reproducible composition. `haw` is the union nobody
 ships: reproducible composition **and** fleet orchestration **and** cross-forge PR flow
 **and** supply-chain governance, behind one binary — and it runs on Windows, no symlinks.
