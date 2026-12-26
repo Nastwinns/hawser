@@ -1,6 +1,12 @@
 //! Bitbucket Cloud [`Forge`] implementation over the REST API 2.0 via
 //! `reqwest` (base `https://api.bitbucket.org/2.0`). PRs map onto the
 //! forge-neutral PR vocabulary; CI maps onto Bitbucket Pipelines.
+//!
+//! Cloud only: Bitbucket Data Center speaks a different API, so its hosts are
+//! refused rather than looked up on bitbucket.org. Bitbucket PRs have no labels,
+//! so [`PrSpec::labels`] is ignored.
+
+use std::time::Duration;
 
 use reqwest::Method;
 use reqwest::blocking::{Client, RequestBuilder};
@@ -10,6 +16,18 @@ use crate::{Forge, ForgeError, PrHandle, PrSpec, PrState, PrStatus, repo_coords}
 
 /// REST base URL for Bitbucket Cloud.
 const API_BASE: &str = "https://api.bitbucket.org/2.0";
+
+/// Git hosts of Bitbucket Cloud (`altssh` is its SSH-over-443 endpoint).
+const CLOUD_HOSTS: &[&str] = &["bitbucket.org", "altssh.bitbucket.org"];
+
+/// Upper bound on the pages one listing follows.
+const MAX_PAGES: usize = 100;
+
+/// How often an asynchronous merge is polled before it is reported as pending.
+const MERGE_POLLS: u32 = 30;
+
+/// Cap on the build statuses read for one commit.
+const STATUSES_CAP: usize = 100;
 
 /// How Bitbucket authenticates a request: HTTP Basic (`user:token`) when
 /// `BITBUCKET_USER` is set, otherwise a Bearer token.
@@ -42,6 +60,8 @@ impl std::fmt::Debug for Auth {
 pub struct Bitbucket {
     auth: Auth,
     http: Client,
+    api_base: String,
+    merge_poll_interval: Duration,
 }
 
 /// Redacting `Debug`: delegates to `Auth`'s redacting impl (no raw token).
@@ -62,20 +82,53 @@ impl Bitbucket {
         };
         Self {
             auth,
-            // Hardened client: SSRF-resistant redirect policy. Bitbucket auth
-            // uses the standard `Authorization` header, which reqwest drops on
-            // any cross-host redirect.
-            http: crate::http::forge_client(),
+            // Pipeline logs 307 to S3. Bitbucket auth uses the standard
+            // `Authorization` header, which reqwest drops on that hop.
+            http: crate::http::forge_client(crate::http::is_s3),
+            api_base: API_BASE.to_string(),
+            merge_poll_interval: Duration::from_secs(1),
         }
+    }
+
+    /// Send every request to `base` instead of `https://api.bitbucket.org/2.0`
+    /// (an API proxy, or a local server in tests).
+    #[must_use]
+    pub fn with_api_base(mut self, base: impl Into<String>) -> Self {
+        self.api_base = base.into();
+        self
+    }
+
+    /// Wait `interval` between two checks of an asynchronous merge.
+    #[must_use]
+    pub fn with_merge_poll_interval(mut self, interval: Duration) -> Self {
+        self.merge_poll_interval = interval;
+        self
     }
 
     /// `{ws}/{slug}` repo path plus the API base for one repository URL.
     fn repo_api(&self, repo_url: &str) -> Result<String, ForgeError> {
         let coords = repo_coords(repo_url)
             .ok_or_else(|| ForgeError::UnsupportedUrl(repo_url.to_string()))?;
-        // Bitbucket Cloud repos are exactly `{workspace}/{slug}`; deeper paths
-        // aren't valid repositories.
-        Ok(format!("{API_BASE}/repositories/{}", coords.path))
+        if !CLOUD_HOSTS.contains(&coords.host.to_ascii_lowercase().as_str()) {
+            return Err(ForgeError::NotImplemented("Bitbucket Data Center"));
+        }
+        Ok(format!("{}/repositories/{}", self.api_base, coords.path))
+    }
+
+    /// Resolve a link the API handed back (`next`, `Location`), refusing any that
+    /// leaves the API's origin: following it would send the token there.
+    fn own_link(&self, link: &str) -> Result<String, ForgeError> {
+        let refused = || ForgeError::Api(format!("refusing off-site Bitbucket link {link}"));
+        let base = reqwest::Url::parse(&self.api_base).map_err(|_| refused())?;
+        let url = base.join(link).map_err(|_| refused())?;
+        let site = |url: &reqwest::Url| {
+            let host = url.host_str().map(str::to_string);
+            (url.scheme().to_string(), host, url.port_or_known_default())
+        };
+        if site(&url) != site(&base) {
+            return Err(refused());
+        }
+        Ok(url.into())
     }
 
     /// Attach the resolved auth (Basic or Bearer) to a request builder.
@@ -87,65 +140,57 @@ impl Bitbucket {
     }
 
     fn call(&self, method: Method, url: &str, body: Option<Value>) -> Result<Value, ForgeError> {
-        let mut request = self.authed(self.http.request(method.clone(), url));
+        let mut request = self.authed(self.http.request(method, url));
         if let Some(json) = body {
             request = request.json(&json);
         }
-        let response = request
-            .send()
-            .map_err(|err| ForgeError::Api(format!("{method} {url}: {err}")))?;
-        let status = response.status();
-        if !status.is_success() {
-            let detail = response.text().unwrap_or_default();
-            return Err(ForgeError::Api(format!(
-                "{method} {url} -> {status}: {detail}"
-            )));
-        }
-        // Some endpoints (approve/merge) may return an empty body on success;
-        // treat that as an empty JSON object rather than an error.
-        let text = crate::http::read_capped_text(response, url)?;
-        if text.trim().is_empty() {
-            return Ok(json!({}));
-        }
-        serde_json::from_str(&text)
-            .map_err(|err| ForgeError::Api(format!("invalid JSON from {url}: {err}")))
+        crate::http::json(&self.http, request)
     }
 
     /// Raw-text GET (diffs and pipeline logs are plain text, not JSON). Returns
-    /// `Ok(None)` on 404 (no diff / no log / expired).
+    /// `Ok(None)` when there is no diff / no log / it has expired.
     fn call_text(&self, url: &str) -> Result<Option<String>, ForgeError> {
-        let response = self
-            .authed(self.http.get(url))
-            .send()
-            .map_err(|err| ForgeError::Api(format!("GET {url}: {err}")))?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        let status = response.status();
-        if !status.is_success() {
-            let detail = response.text().unwrap_or_default();
-            return Err(ForgeError::Api(format!("GET {url} -> {status}: {detail}")));
-        }
-        crate::http::read_capped_text(response, url).map(Some)
+        crate::http::text(&self.http, self.authed(self.http.get(url)))
     }
 
     /// Walk a paginated collection, following the `next` link until it runs out
     /// or `cap` values have been gathered. Each page is `{values:[...], next}`.
     fn paginate(&self, first_url: &str, cap: usize) -> Result<Vec<Value>, ForgeError> {
         let mut out: Vec<Value> = Vec::new();
-        let mut next = Some(first_url.to_string());
-        while let Some(url) = next {
+        let mut url = first_url.to_string();
+        for _ in 0..MAX_PAGES {
             let page = self.call(Method::GET, &url, None)?;
             if let Some(values) = page["values"].as_array() {
                 out.extend(values.iter().cloned());
             }
-            if out.len() >= cap {
-                out.truncate(cap);
-                break;
+            match page["next"].as_str() {
+                Some(next) if out.len() < cap => url = self.own_link(next)?,
+                _ => break,
             }
-            next = page["next"].as_str().map(str::to_string);
         }
+        out.truncate(cap);
         Ok(out)
+    }
+
+    /// Poll the task of a merge Bitbucket accepted with a 202: it does that when
+    /// a merge is slow and whenever the destination branch has a merge queue.
+    /// Reporting such a PR as merged would let `land` merge its dependents first.
+    fn await_merge(&self, task: Option<&str>, number: u64) -> Result<(), ForgeError> {
+        let pending = ForgeError::MergePending(number);
+        let Some(task) = task else {
+            return Err(pending);
+        };
+        let url = self.own_link(task)?;
+        for poll in 0..MERGE_POLLS {
+            if poll > 0 {
+                std::thread::sleep(self.merge_poll_interval);
+            }
+            let status = self.call(Method::GET, &url, None)?;
+            if status["task_status"].as_str() == Some("SUCCESS") {
+                return Ok(());
+            }
+        }
+        Err(pending)
     }
 }
 
@@ -183,6 +228,7 @@ fn state_of(pr: &Value) -> PrState {
     match pr["state"].as_str() {
         Some("MERGED") => PrState::Merged,
         Some("DECLINED" | "SUPERSEDED") => PrState::Closed,
+        _ if pr["draft"].as_bool() == Some(true) => PrState::Draft,
         _ => PrState::Open,
     }
 }
@@ -217,8 +263,8 @@ impl Forge for Bitbucket {
         let ci_passing = match pr["source"]["commit"]["hash"].as_str() {
             Some(sha) if !sha.is_empty() => {
                 let statuses = self.paginate(
-                    &format!("{api}/commit/{sha}/statuses"),
-                    crate::CI_RUNS_LIMIT,
+                    &format!("{api}/commit/{sha}/statuses?pagelen=100"),
+                    STATUSES_CAP,
                 )?;
                 commit_ci_passing(&statuses)
             }
@@ -238,12 +284,19 @@ impl Forge for Bitbucket {
 
     fn merge_pr(&self, repo_url: &str, number: u64) -> Result<(), ForgeError> {
         let api = self.repo_api(repo_url)?;
-        self.call(
-            Method::POST,
-            &format!("{api}/pullrequests/{number}/merge"),
-            Some(json!({})),
-        )?;
-        Ok(())
+        let request = self
+            .authed(self.http.post(format!("{api}/pullrequests/{number}/merge")))
+            .json(&json!({}));
+        let (label, response) = crate::http::execute(&self.http, request)?;
+        let response = crate::http::expect_success(&label, response)?;
+        if response.status() != reqwest::StatusCode::ACCEPTED {
+            return Ok(());
+        }
+        let task = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|link| link.to_str().ok());
+        self.await_merge(task, number)
     }
 
     fn approve_pr(&self, repo_url: &str, number: u64) -> Result<(), ForgeError> {
@@ -257,11 +310,23 @@ impl Forge for Bitbucket {
     }
 
     fn update_pr_body(&self, repo_url: &str, number: u64, body: &str) -> Result<(), ForgeError> {
-        let api = self.repo_api(repo_url)?;
+        let url = format!("{}/pullrequests/{number}", self.repo_api(repo_url)?);
+        // The PUT drops reviewers left out of it, so send the current ones back.
+        let pr = self.call(Method::GET, &url, None)?;
+        let reviewers: Vec<Value> = pr["reviewers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|user| json!({ "uuid": user["uuid"] }))
+            .collect();
         self.call(
             Method::PUT,
-            &format!("{api}/pullrequests/{number}"),
-            Some(json!({ "description": body })),
+            &url,
+            Some(json!({
+                "title": pr["title"],
+                "description": body,
+                "reviewers": reviewers,
+            })),
         )?;
         Ok(())
     }
@@ -350,8 +415,8 @@ impl Forge for Bitbucket {
             "" => out.push_str("  (no head commit)\n"),
             sha => {
                 match self.paginate(
-                    &format!("{api}/commit/{sha}/statuses"),
-                    crate::CI_RUNS_LIMIT,
+                    &format!("{api}/commit/{sha}/statuses?pagelen=100"),
+                    STATUSES_CAP,
                 ) {
                     Ok(statuses) if !statuses.is_empty() => {
                         for status in &statuses {
@@ -544,6 +609,7 @@ impl Forge for Bitbucket {
         if !url.ends_with('/') {
             url.push('/');
         }
+        url.push_str("?pagelen=100");
         let entries = self.paginate(&url, 1000)?;
         let out = entries
             .iter()
@@ -651,7 +717,23 @@ impl Forge for Bitbucket {
         let branches =
             self.paginate(&format!("{api}/refs/branches?pagelen=100"), crate::REFS_CAP)?;
         let tags = self.paginate(&format!("{api}/refs/tags?pagelen=100"), crate::REFS_CAP)?;
-        Ok(refs_from_bitbucket(&branches, &tags))
+        Ok(crate::refs_from_lists(&branches, &tags))
+    }
+
+    /// Bitbucket publishes no per-PR ref, so this is the PR's source branch. A
+    /// PR from a fork has no branch on the repo's own remote and is refused.
+    fn pr_source_ref(&self, repo_url: &str, number: u64) -> Result<String, ForgeError> {
+        let api = self.repo_api(repo_url)?;
+        let pr = self.call(Method::GET, &format!("{api}/pullrequests/{number}"), None)?;
+        if pr["source"]["repository"]["full_name"] != pr["destination"]["repository"]["full_name"] {
+            return Err(ForgeError::NotImplemented("Bitbucket fork PR checkout"));
+        }
+        match pr["source"]["branch"]["name"].as_str() {
+            Some(branch) if !branch.is_empty() => Ok(format!("refs/heads/{branch}")),
+            _ => Err(ForgeError::Api(format!(
+                "PR #{number} has no source branch"
+            ))),
+        }
     }
 }
 
@@ -671,29 +753,6 @@ fn paths_from_bitbucket_src(entries: &[Value]) -> Vec<String> {
             if out.len() >= crate::FILE_PATHS_CAP {
                 break;
             }
-        }
-    }
-    out
-}
-
-/// Branches then tags from Bitbucket `/refs/branches` + `/refs/tags` paginated
-/// value lists, each capped at [`crate::REFS_CAP`].
-fn refs_from_bitbucket(branches: &[Value], tags: &[Value]) -> Vec<crate::ForgeRef> {
-    let mut out = Vec::new();
-    for b in branches.iter().take(crate::REFS_CAP) {
-        if let Some(name) = b["name"].as_str() {
-            out.push(crate::ForgeRef {
-                name: name.to_string(),
-                kind: crate::ForgeRefKind::Branch,
-            });
-        }
-    }
-    for t in tags.iter().take(crate::REFS_CAP) {
-        if let Some(name) = t["name"].as_str() {
-            out.push(crate::ForgeRef {
-                name: name.to_string(),
-                kind: crate::ForgeRefKind::Tag,
-            });
         }
     }
     out
@@ -876,17 +935,6 @@ mod tests {
     }
 
     #[test]
-    fn refs_lists_branches_then_tags() {
-        let branches = vec![json!({ "name": "main" })];
-        let tags = vec![json!({ "name": "v3" })];
-        let refs = refs_from_bitbucket(&branches, &tags);
-        assert_eq!(refs.len(), 2);
-        assert_eq!(refs[0].kind, crate::ForgeRefKind::Branch);
-        assert_eq!(refs[1].name, "v3");
-        assert_eq!(refs[1].kind, crate::ForgeRefKind::Tag);
-    }
-
-    #[test]
     fn open_pr_list_shape_maps_fields() {
         let page = json!({
             "values": [
@@ -1039,6 +1087,14 @@ mod tests {
     fn pr_state_values_from_docs_map_correctly() {
         // The four documented PR states: OPEN / MERGED / DECLINED / SUPERSEDED.
         assert_eq!(state_of(&json!({ "state": "OPEN" })), PrState::Open);
+        assert_eq!(
+            state_of(&json!({ "state": "OPEN", "draft": true })),
+            PrState::Draft
+        );
+        assert_eq!(
+            state_of(&json!({ "state": "MERGED", "draft": true })),
+            PrState::Merged
+        );
         assert_eq!(state_of(&json!({ "state": "MERGED" })), PrState::Merged);
         assert_eq!(state_of(&json!({ "state": "DECLINED" })), PrState::Closed);
         assert_eq!(state_of(&json!({ "state": "SUPERSEDED" })), PrState::Closed);

@@ -1,7 +1,7 @@
 //! PR/MR orchestration behind the [`Forge`] trait.
 //!
-//! [`github::GitHub`] and [`gitlab::GitLab`] implement the trait over plain
-//! blocking HTTP; [`orchestrate`] drives the cross-repo changeset lifecycle
+//! [`github::GitHub`], [`gitlab::GitLab`] and [`bitbucket::Bitbucket`] implement
+//! the trait over plain blocking HTTP; [`orchestrate`] drives the cross-repo changeset lifecycle
 //! (request, status, land) forge-agnostically.
 
 pub mod bitbucket;
@@ -134,6 +134,26 @@ pub const FILE_PATHS_CAP: usize = 5000;
 /// [`Forge::list_refs`] returns — keeps the ref picker's fetch bounded.
 pub const REFS_CAP: usize = 200;
 
+/// Cap on the number of PR reviews scanned for an approval.
+pub const REVIEWS_CAP: usize = 300;
+
+/// Branches then tags from two lists of `{"name": …}` objects, the shape all
+/// three forges use.
+fn refs_from_lists(branches: &[serde_json::Value], tags: &[serde_json::Value]) -> Vec<ForgeRef> {
+    let named = |list: &[serde_json::Value], kind: ForgeRefKind| -> Vec<ForgeRef> {
+        list.iter()
+            .filter_map(|entry| entry["name"].as_str())
+            .map(|name| ForgeRef {
+                name: name.to_string(),
+                kind,
+            })
+            .collect()
+    };
+    let mut out = named(branches, ForgeRefKind::Branch);
+    out.extend(named(tags, ForgeRefKind::Tag));
+    out
+}
+
 /// One file changed by a PR/MR, forge-neutral. `status` is one of
 /// `"added"`, `"modified"`, `"removed"`, or `"renamed"`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,12 +178,35 @@ pub enum ForgeError {
     MissingToken(&'static str, &'static str),
     #[error("forge API error: {0}")]
     Api(String),
+    /// The merge was accepted but had not completed when polling stopped.
+    #[error(
+        "#{0} was accepted for merging but has not landed yet (merge queue or slow merge); \
+         run this again once it has"
+    )]
+    MergePending(u64),
+    /// The forge throttled the request and did not name a wait short enough to
+    /// sit out (see [`http`]). The request was not executed.
+    #[error("forge rate limit reached on {request}; {}", retry_hint(*.retry_after))]
+    RateLimited {
+        /// `METHOD url` of the throttled request.
+        request: String,
+        /// Seconds the forge asked to wait, when it said so.
+        retry_after: Option<u64>,
+    },
+}
+
+fn retry_hint(retry_after: Option<u64>) -> String {
+    match retry_after {
+        Some(seconds) => format!("retry in {seconds}s"),
+        None => "retry later".to_string(),
+    }
 }
 
 /// One forge (GitHub, GitLab, ...) driving PR/MRs for a repository URL.
 pub trait Forge {
     fn open_pr(&self, repo_url: &str, spec: &PrSpec) -> Result<PrHandle, ForgeError>;
     fn pr_status(&self, repo_url: &str, number: u64) -> Result<PrStatus, ForgeError>;
+    /// Merge the PR/MR. `Ok` means it has landed, not merely been queued.
     fn merge_pr(&self, repo_url: &str, number: u64) -> Result<(), ForgeError>;
     /// Approve the PR/MR on its forge (GitHub review event / GitLab approve).
     fn approve_pr(&self, repo_url: &str, number: u64) -> Result<(), ForgeError>;
@@ -230,6 +273,12 @@ pub trait Forge {
     /// The repo's branches then tags (each capped at [`REFS_CAP`]) for the ref
     /// picker. HEAD/default is left to the caller to surface.
     fn list_refs(&self, repo_url: &str) -> Result<Vec<ForgeRef>, ForgeError>;
+    /// The source branch of a PR, as a ref on the repo's own remote. Only for
+    /// forges that publish no ref per PR/MR (GitHub and GitLab do, and those are
+    /// fetchable without a token).
+    fn pr_source_ref(&self, _repo_url: &str, _number: u64) -> Result<String, ForgeError> {
+        Err(ForgeError::NotImplemented("PR source branch lookup"))
+    }
 }
 
 /// Cap on the number of lines a `pr_diff` returns before truncation.
@@ -272,8 +321,8 @@ pub fn progress_bar(completed: usize, total: usize) -> String {
 
 /// Turns a repo URL into a ready-to-call [`Forge`] client.
 /// The production impl is [`Tokens`]; tests substitute fakes.
-/// `hint` is the manifest's explicit `forge = "github" | "gitlab"` key on the
-/// repo's remote; it wins over URL detection.
+/// `hint` is the manifest's explicit `forge = "github" | "gitlab" | "bitbucket"`
+/// key on the repo's remote; it wins over URL detection.
 pub trait ForgeFactory: Sync {
     fn client_for(&self, url: &str, hint: Option<ForgeKind>) -> Result<Box<dyn Forge>, ForgeError>;
 }
@@ -364,7 +413,7 @@ impl ForgeFactory for Tokens {
                     "GitHub",
                     "HAW_GITHUB_TOKEN or GITHUB_TOKEN",
                 ))?;
-                Ok(Box::new(github::GitHub::new(token)?))
+                Ok(Box::new(github::GitHub::new(token)))
             }
             ForgeKind::GitLab => {
                 let token = self.gitlab.clone().ok_or(ForgeError::MissingToken(

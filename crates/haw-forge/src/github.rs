@@ -1,38 +1,49 @@
-//! GitHub [`Forge`] implementation over `octocrab` (REST v3), driven from a
-//! private current-thread tokio runtime so the trait stays synchronous.
+//! GitHub [`Forge`] implementation over the REST v3 API via `reqwest`
+//! (github.com and GitHub Enterprise).
 
+use reqwest::Method;
+use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::{Value, json};
 
 use crate::{Forge, ForgeError, PrHandle, PrSpec, PrState, PrStatus, repo_coords};
 
+/// Media type of ordinary JSON answers.
+const JSON: &str = "application/vnd.github+json";
+
 /// GitHub client: github.com and GitHub Enterprise (`/api/v3`).
+#[derive(Clone)]
 pub struct GitHub {
     token: String,
-    runtime: tokio::runtime::Runtime,
+    http: Client,
+    api_base: Option<String>,
+}
+
+/// Redacting `Debug`: never prints the raw token.
+impl std::fmt::Debug for GitHub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitHub")
+            .field("token", &"<redacted>")
+            .field("api_base", &self.api_base)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GitHub {
-    pub fn new(token: String) -> Result<Self, ForgeError> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| ForgeError::Api(format!("tokio runtime: {err}")))?;
-        Ok(Self { token, runtime })
+    /// Build a client from a resolved token.
+    pub fn new(token: String) -> Self {
+        Self {
+            token,
+            http: crate::http::forge_client(crate::http::is_github_cdn),
+            api_base: None,
+        }
     }
 
-    fn client(&self, host: &str) -> Result<octocrab::Octocrab, ForgeError> {
-        let mut builder = octocrab::Octocrab::builder().personal_token(self.token.clone());
-        if host != "github.com" {
-            builder = builder
-                .base_uri(api_base(host))
-                .map_err(|err| ForgeError::Api(format!("invalid GitHub base uri: {err}")))?;
-        }
-        // octocrab's client spawns a tower::buffer worker on build, which needs a
-        // live Tokio reactor; enter the runtime so the spawn doesn't panic.
-        let _guard = self.runtime.enter();
-        builder
-            .build()
-            .map_err(|err| ForgeError::Api(format!("GitHub client: {err}")))
+    /// Send every request to `base` instead of the API derived from the repo
+    /// URL (an API proxy, or a local server in tests).
+    #[must_use]
+    pub fn with_api_base(mut self, base: impl Into<String>) -> Self {
+        self.api_base = Some(base.into());
+        self
     }
 
     fn split(&self, repo_url: &str) -> Result<(String, String), ForgeError> {
@@ -41,77 +52,51 @@ impl GitHub {
         Ok((coords.host, coords.path))
     }
 
+    fn request(&self, method: Method, host: &str, route: &str, accept: &str) -> RequestBuilder {
+        let base = self.api_base.clone().unwrap_or_else(|| api_base(host));
+        let request = self
+            .http
+            .request(method, format!("{base}{route}"))
+            .header(reqwest::header::ACCEPT, accept)
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if self.token.is_empty() {
+            request
+        } else {
+            request.bearer_auth(&self.token)
+        }
+    }
+
     fn get(&self, host: &str, route: &str) -> Result<Value, ForgeError> {
-        let client = self.client(host)?;
-        self.runtime
-            .block_on(client.get::<Value, _, ()>(route, None))
-            .map_err(|err| ForgeError::Api(format!("GET {route}: {err}")))
+        crate::http::json(&self.http, self.request(Method::GET, host, route, JSON))
     }
 
     fn send(
         &self,
         host: &str,
-        method: &str,
+        method: Method,
         route: &str,
         body: &Value,
     ) -> Result<Value, ForgeError> {
-        let client = self.client(host)?;
-        let call = async {
-            match method {
-                "POST" => client.post(route, Some(body)).await,
-                "PATCH" => client.patch(route, Some(body)).await,
-                "PUT" => client.put(route, Some(body)).await,
-                other => unreachable!("unsupported method {other}"),
-            }
-        };
-        self.runtime
-            .block_on(call)
-            .map_err(|err| ForgeError::Api(format!("{method} {route}: {err}")))
+        let request = self.request(method, host, route, JSON).json(body);
+        crate::http::json(&self.http, request)
     }
 
-    /// Raw-text GET against the GitHub REST API. `octocrab`'s helpers decode
-    /// JSON, but diffs and job logs are plain text (the latter served via a 302
-    /// redirect to a *different* host — `*.githubusercontent.com` /
-    /// `*.blob.core.windows.net`). The shared [`crate::http::forge_client`]
-    /// installs an SSRF-resistant redirect policy that permits that one
-    /// cross-host CDN hop while refusing redirects to arbitrary hosts, and the
-    /// body is read through a size cap. `route` is API-relative (e.g.
-    /// `/repos/o/r/pulls/1`). Returns `Ok(None)` on 404 (no diff/expired logs).
-    ///
-    /// reqwest drops the `Authorization` bearer on the cross-host CDN redirect
-    /// automatically, so the token is not replayed onto the CDN host.
+    /// Raw-text GET: diffs, blobs, and job logs are plain text, selected with
+    /// `accept`. `Ok(None)` when absent or past GitHub's log retention.
     fn get_text(
         &self,
         host: &str,
         route: &str,
         accept: &str,
     ) -> Result<Option<String>, ForgeError> {
-        let url = format!("{}{route}", api_base(host));
-        let mut request = crate::http::forge_client()
-            .get(&url)
-            .header(reqwest::header::ACCEPT, accept)
-            .header(reqwest::header::USER_AGENT, "haw")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-        if !self.token.is_empty() {
-            request = request.bearer_auth(&self.token);
-        }
-        let response = request
-            .send()
-            .map_err(|err| ForgeError::Api(format!("GET {url}: {err}")))?;
-        // 404 = never existed; 410 Gone = logs aged out of GitHub's retention.
-        // Both mean "no log body to show" — surface as absent, not an API error.
-        if matches!(
-            response.status(),
-            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE
-        ) {
-            return Ok(None);
-        }
-        let status = response.status();
-        if !status.is_success() {
-            let detail = response.text().unwrap_or_default();
-            return Err(ForgeError::Api(format!("GET {url} -> {status}: {detail}")));
-        }
-        crate::http::read_capped_text(response, &url).map(Some)
+        crate::http::text(&self.http, self.request(Method::GET, host, route, accept))
+    }
+
+    /// Walk a `per_page`/`page` list endpoint until a short page or `cap` items.
+    fn list(&self, host: &str, route: &str, cap: usize) -> Result<Vec<Value>, ForgeError> {
+        crate::http::numbered_pages(cap, |page| {
+            self.get(host, &format!("{route}?per_page=100&page={page}"))
+        })
     }
 }
 
@@ -141,7 +126,7 @@ impl Forge for GitHub {
         let (host, path) = self.split(repo_url)?;
         let pr = self.send(
             &host,
-            "POST",
+            Method::POST,
             &format!("/repos/{path}/pulls"),
             &json!({
                 "title": spec.title,
@@ -154,7 +139,7 @@ impl Forge for GitHub {
         if !spec.labels.is_empty() {
             self.send(
                 &host,
-                "POST",
+                Method::POST,
                 &format!("/repos/{path}/issues/{number}/labels"),
                 &json!({ "labels": spec.labels }),
             )?;
@@ -169,10 +154,12 @@ impl Forge for GitHub {
         let (host, path) = self.split(repo_url)?;
         let pr = self.get(&host, &format!("/repos/{path}/pulls/{number}"))?;
 
-        let reviews = self.get(&host, &format!("/repos/{path}/pulls/{number}/reviews"))?;
-        let approved = reviews
-            .as_array()
-            .is_some_and(|list| list.iter().any(|r| r["state"] == "APPROVED"));
+        let reviews = self.list(
+            &host,
+            &format!("/repos/{path}/pulls/{number}/reviews"),
+            crate::REVIEWS_CAP,
+        )?;
+        let approved = reviews.iter().any(|r| r["state"] == "APPROVED");
 
         let ci_passing = match pr["head"]["sha"].as_str() {
             Some(sha) => {
@@ -201,7 +188,7 @@ impl Forge for GitHub {
         let (host, path) = self.split(repo_url)?;
         self.send(
             &host,
-            "PUT",
+            Method::PUT,
             &format!("/repos/{path}/pulls/{number}/merge"),
             &json!({}),
         )?;
@@ -212,7 +199,7 @@ impl Forge for GitHub {
         let (host, path) = self.split(repo_url)?;
         self.send(
             &host,
-            "POST",
+            Method::POST,
             &format!("/repos/{path}/pulls/{number}/reviews"),
             &json!({ "event": "APPROVE" }),
         )?;
@@ -223,7 +210,7 @@ impl Forge for GitHub {
         let (host, path) = self.split(repo_url)?;
         self.send(
             &host,
-            "PATCH",
+            Method::PATCH,
             &format!("/repos/{path}/pulls/{number}"),
             &json!({ "body": body }),
         )?;
@@ -467,7 +454,7 @@ impl Forge for GitHub {
                 &format!("/repos/{path}/actions/jobs/{job_id}/logs"),
                 // The logs endpoint 302-redirects to a blob; api.github.com rejects
                 // `Accept: text/plain` with 415, so use the standard GitHub media type.
-                "application/vnd.github+json",
+                JSON,
             ) {
                 Ok(Some(log)) if !log.trim().is_empty() => {
                     // Keep the tail of each job (where failures land); cap per job
@@ -616,9 +603,9 @@ impl Forge for GitHub {
 
     fn list_refs(&self, repo_url: &str) -> Result<Vec<crate::ForgeRef>, ForgeError> {
         let (host, path) = self.split(repo_url)?;
-        let branches = self.get(&host, &format!("/repos/{path}/branches?per_page=100"))?;
-        let tags = self.get(&host, &format!("/repos/{path}/tags?per_page=100"))?;
-        Ok(refs_from_github(&branches, &tags))
+        let branches = self.list(&host, &format!("/repos/{path}/branches"), crate::REFS_CAP)?;
+        let tags = self.list(&host, &format!("/repos/{path}/tags"), crate::REFS_CAP)?;
+        Ok(crate::refs_from_lists(&branches, &tags))
     }
 }
 
@@ -639,34 +626,6 @@ fn paths_from_github_tree(tree: &Value) -> Vec<String> {
             if out.len() >= crate::FILE_PATHS_CAP {
                 break;
             }
-        }
-    }
-    out
-}
-
-/// Branches then tags from GitHub `/branches` + `/tags` list responses, each
-/// capped at [`REFS_CAP`].
-fn refs_from_github(branches: &Value, tags: &Value) -> Vec<crate::ForgeRef> {
-    let mut out = Vec::new();
-    for b in branches
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(crate::REFS_CAP)
-    {
-        if let Some(name) = b["name"].as_str() {
-            out.push(crate::ForgeRef {
-                name: name.to_string(),
-                kind: crate::ForgeRefKind::Branch,
-            });
-        }
-    }
-    for t in tags.as_array().into_iter().flatten().take(crate::REFS_CAP) {
-        if let Some(name) = t["name"].as_str() {
-            out.push(crate::ForgeRef {
-                name: name.to_string(),
-                kind: crate::ForgeRefKind::Tag,
-            });
         }
     }
     out
@@ -760,8 +719,7 @@ mod tests {
         );
     }
 
-    use super::{paths_from_github_tree, refs_from_github};
-    use crate::ForgeRefKind;
+    use super::paths_from_github_tree;
     use serde_json::json;
 
     #[test]
@@ -782,27 +740,9 @@ mod tests {
     }
 
     #[test]
-    fn refs_lists_branches_then_tags() {
-        let branches = json!([{ "name": "main" }, { "name": "dev" }]);
-        let tags = json!([{ "name": "v1.0.0" }]);
-        let refs = refs_from_github(&branches, &tags);
-        assert_eq!(refs.len(), 3);
-        assert_eq!(refs[0].name, "main");
-        assert_eq!(refs[0].kind, ForgeRefKind::Branch);
-        assert_eq!(refs[2].name, "v1.0.0");
-        assert_eq!(refs[2].kind, ForgeRefKind::Tag);
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod runtime_check {
-    // Building the octocrab client spawns a tower::buffer worker, which panicked
-    // ("no reactor running") when done outside the Tokio runtime context. This
-    // builds the client with no network to guard that regression.
-    #[test]
-    fn client_builds_inside_runtime_without_panic() {
-        let gh = super::GitHub::new(String::new()).expect("runtime");
-        assert!(gh.client("github.com").is_ok());
+    fn debug_redacts_token() {
+        let dumped = format!("{:?}", super::GitHub::new("ghp_supersecret".to_string()));
+        assert!(!dumped.contains("ghp_supersecret"), "{dumped}");
+        assert!(dumped.contains("<redacted>"), "{dumped}");
     }
 }

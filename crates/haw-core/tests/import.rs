@@ -85,3 +85,43 @@ fn imported_manifest_serializes_deterministically() {
     assert_eq!(a, b, "same input -> byte-identical manifest");
     assert!(a.parse::<haw_core::manifest::Manifest>().is_ok());
 }
+
+/// Scalar and structure shapes real `west.yml` files use. Written against
+/// `serde_yaml` before the parser was replaced, so it pins the old behaviour.
+#[test]
+fn west_yaml_edge_shapes_are_stable() {
+    let manifest = from_west_str(
+        "# comment\n\
+         manifest:\n\
+        \x20 defaults: { remote: up, revision: 1.10 }\n\
+        \x20 remotes:\n\
+        \x20   - { name: up, url-base: \"https://example.com/up\" }\n\
+        \x20 projects:\n\
+        \x20   - name: float\n\
+        \x20   - name: sha\n\
+        \x20     revision: 0123456\n\
+        \x20   - name: exp\n\
+        \x20     revision: 12e4567\n\
+        \x20   - name: word\n\
+        \x20     revision: no\n\
+        \x20     path: ~\n\
+        \x20   - &base\n\
+        \x20     name: anchored\n\
+        \x20     groups: &g [hal, optional]\n\
+        \x20   - name: aliased\n\
+        \x20     groups: *g\n\
+        \x20 group-filter: [-optional]\n\
+        \x20 self:\n\
+        \x20   path: app\n",
+    )
+    .unwrap();
+    let rev = |name: &str| manifest.repos[name].rev.as_str();
+    assert_eq!(rev("float"), "1.10");
+    assert_eq!(rev("sha"), "0123456");
+    assert_eq!(rev("exp"), "12e4567");
+    assert_eq!(rev("word"), "no");
+    assert_eq!(manifest.repos["word"].path, None);
+    assert_eq!(manifest.repos["aliased"].groups, ["hal", "optional"]);
+    assert!(from_west_str("manifest: [").is_err());
+    assert!(from_west_str("other: 1").is_err());
+}

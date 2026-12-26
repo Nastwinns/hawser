@@ -22,7 +22,7 @@ pub enum ImportError {
     )]
     UnknownFormat(std::path::PathBuf),
     #[error("invalid west manifest")]
-    West(#[source] Box<serde_yaml::Error>),
+    West(#[source] Box<serde_saphyr::Error>),
     #[error("invalid repo-tool manifest")]
     RepoXml(#[source] Box<quick_xml::DeError>),
     #[error("imported manifest failed validation")]
@@ -78,7 +78,7 @@ struct WestProject {
 /// Convert a `west.yml` document.
 pub fn from_west_str(text: &str) -> Result<Manifest, ImportError> {
     let west: WestFile =
-        serde_yaml::from_str(text).map_err(|source| ImportError::West(Box::new(source)))?;
+        serde_saphyr::from_str(text).map_err(|source| ImportError::West(Box::new(source)))?;
     let west = west.manifest;
 
     let mut remotes = IndexMap::new();
