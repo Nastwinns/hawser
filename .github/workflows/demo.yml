@@ -52,7 +52,7 @@ jobs:
           fi
           git commit -m "demos: re-render VHS GIFs"
           for attempt in 1 2 3 4 5; do
-            if git pull --rebase origin main && git push origin main; then
+            if git pull --rebase --autostash origin main && git push origin main; then
               echo "pushed on attempt $attempt"; exit 0
             fi
             echo "push race, retrying ($attempt)…"; sleep 7
