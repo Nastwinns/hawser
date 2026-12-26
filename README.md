@@ -131,8 +131,8 @@ One binary, five capabilities — each solving a slice of the multi-repo problem
   GitHub, GitLab, **and** Bitbucket — reviewed together, landed in dependency order.
 - **🚁 Operate.** The k9s-style cockpit above: filter, sort, marks, a problems-only view,
   drop-to-shell, a `:` command bar, six themes.
-- **🛡️ Govern.** Extend the CLI with `haw-<name>` plugins; SBOM, SLSA provenance, and
-  cosign/minisign signing ship built in.
+- **🛡️ Govern.** Extend the CLI with `haw-<name>` plugins; `haw evidence`
+  bundles the lock with an SBOM and SLSA provenance of the pinned repos.
 
 Each links to depth in the docs:
 [manifest](https://nastwinns.github.io/hawser/docs/learn/02-the-manifest.html) ·

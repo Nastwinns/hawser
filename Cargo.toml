@@ -34,6 +34,8 @@ thiserror = "2"
 toml = "0.8"
 toml_edit = "0.25"
 nucleo-matcher = "0.3"
+# Already in the tree through rustls; used for SHA-256 only.
+ring = "0.17"
 quick-xml = { version = "0.41", features = ["serialize"] }
 serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 
