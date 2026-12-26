@@ -8,7 +8,7 @@
 use serde_json::{Value, json};
 
 use crate::lock::{LockedRepo, Lockfile};
-use crate::manifest::Manifest;
+use crate::plugin::Context;
 
 const PROJECT: &str = "https://github.com/Nastwinns/hawser";
 
@@ -16,23 +16,24 @@ const PROJECT: &str = "https://github.com/Nastwinns/hawser";
 #[derive(Debug, Clone, Copy)]
 pub struct Baseline<'a> {
     /// Supplies the `deps` edges between repos.
-    pub manifest: &'a Manifest,
+    pub context: &'a Context,
     /// Supplies the repos and their exact commits.
     pub lock: &'a Lockfile,
     /// SHA-256 of the lockfile bytes; identifies the baseline.
     pub lock_sha256: &'a str,
     /// Version of the `haw` producing the documents.
     pub tool_version: &'a str,
-    /// Creation time, RFC 3339 in UTC (see [`rfc3339_utc`]).
+    /// Creation time, RFC 3339 in UTC (see [`timestamp`]).
     pub created: &'a str,
 }
 
 impl Baseline<'_> {
     /// The locked repos `repo` declares as `deps`.
     fn deps(&self, repo: &LockedRepo) -> Vec<&str> {
-        self.manifest
+        self.context
             .repos
-            .get(&repo.name)
+            .iter()
+            .find(|declared| declared.name == repo.name)
             .map(|declared| declared.deps.as_slice())
             .unwrap_or_default()
             .iter()
@@ -259,8 +260,21 @@ fn encode(text: &str, keep: &str) -> String {
     out
 }
 
+/// `SOURCE_DATE_EPOCH`, else the current time, as RFC 3339 in UTC. `None` when
+/// `SOURCE_DATE_EPOCH` is not a number of seconds.
+pub fn timestamp() -> Option<String> {
+    let secs = match std::env::var("SOURCE_DATE_EPOCH") {
+        Ok(epoch) => epoch.trim().parse().ok()?,
+        Err(_) => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    };
+    Some(rfc3339_utc(secs))
+}
+
 /// Format seconds since the Unix epoch as RFC 3339 in UTC.
-pub fn rfc3339_utc(secs: u64) -> String {
+fn rfc3339_utc(secs: u64) -> String {
     let (days, rem) = (secs / 86_400, secs % 86_400);
     // Howard Hinnant's civil_from_days, for dates from 1970 on.
     let z = days + 719_468;
@@ -298,11 +312,13 @@ mod tests {
     }
 
     fn with_baseline(check: impl Fn(&Baseline)) {
-        let manifest: Manifest = "[repo.app]\nurl = \"https://example.com/app.git\"\nrev = \"main\"\ndeps = [\"hal\"]\n\n\
-             [repo.hal]\nurl = \"https://example.com/hal.git\"\nrev = \"main\"\n\n\
-             [repo.local]\nurl = \"/srv/local\"\nrev = \"main\"\n"
-            .parse()
-            .unwrap();
+        let context = Context::from_json(
+            r#"{"schema":"haw.plugin/1","repos":[
+                {"name":"app","path":"/ws/app","rev":"main","deps":["hal"]},
+                {"name":"hal","path":"/ws/hal","rev":"main"},
+                {"name":"local","path":"/ws/local","rev":"main"}]}"#,
+        )
+        .unwrap();
         let lock = Lockfile {
             version: 1,
             repos: vec![
@@ -312,7 +328,7 @@ mod tests {
             ],
         };
         check(&Baseline {
-            manifest: &manifest,
+            context: &context,
             lock: &lock,
             lock_sha256: "f00d",
             tool_version: "1.2.3",

@@ -10,14 +10,12 @@
 //! gate does not pass.
 
 mod cli;
-mod context;
-mod report;
 mod scan;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use report::{Finding, Report};
+use haw_plugin::{Context, Finding, REPORT_SCHEMA, Report};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -58,8 +56,7 @@ fn main() -> ExitCode {
 
 /// Run the gate end to end, returning the report to be printed.
 fn run(opts: cli::Options) -> Result<Report, String> {
-    let raw = context::read_raw_context()?;
-    let ctx = context::Context::from_json(&raw)?;
+    let ctx = Context::load().map_err(|err| err.to_string())?;
 
     let targets = select_targets(&ctx, opts.repo.as_deref())?;
     let gitleaks = scan::gitleaks_available();
@@ -89,7 +86,7 @@ fn run(opts: cli::Options) -> Result<Report, String> {
     let summary = build_summary(&targets, gitleaks, &findings);
 
     let mut report = Report {
-        schema: "haw.plugin.report/1".to_string(),
+        schema: REPORT_SCHEMA.to_string(),
         plugin: "haw-git-gate".to_string(),
         phase: opts.phase,
         ok: true,
@@ -97,7 +94,7 @@ fn run(opts: cli::Options) -> Result<Report, String> {
         artifacts: Vec::new(),
         findings,
     };
-    report.recompute_ok();
+    report.ok = !report.has_errors();
     Ok(report)
 }
 
@@ -108,14 +105,14 @@ struct Target {
 }
 
 /// Resolve which repos to scan from the context and optional `--repo`.
-fn select_targets(ctx: &context::Context, repo: Option<&str>) -> Result<Vec<Target>, String> {
+fn select_targets(ctx: &Context, repo: Option<&str>) -> Result<Vec<Target>, String> {
     match repo {
         Some(explicit) => {
             let path = PathBuf::from(explicit);
             let name = ctx
                 .repos
                 .iter()
-                .find(|r| r.path == path)
+                .find(|r| Path::new(&r.path) == path)
                 .map(|r| r.name.clone())
                 .unwrap_or_else(|| explicit.to_string());
             Ok(vec![Target { name, path }])
@@ -129,7 +126,7 @@ fn select_targets(ctx: &context::Context, repo: Option<&str>) -> Result<Vec<Targ
                 .iter()
                 .map(|r| Target {
                     name: r.name.clone(),
-                    path: r.path.clone(),
+                    path: PathBuf::from(&r.path),
                 })
                 .collect())
         }
@@ -156,7 +153,6 @@ fn build_summary(targets: &[Target], gitleaks: bool, findings: &[Finding]) -> St
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::Path;
 
     fn init_repo(dir: &Path) {
         let ok = std::process::Command::new("git")
@@ -170,11 +166,13 @@ mod tests {
     }
 
     fn scan_repo(dir: &Path) -> Report {
-        let ctx = context::Context {
-            repos: vec![context::Repo {
+        let ctx = Context {
+            repos: vec![haw_plugin::Repo {
                 name: "fixture".to_string(),
-                path: dir.to_path_buf(),
+                path: dir.to_string_lossy().into_owned(),
+                ..Default::default()
             }],
+            ..Default::default()
         };
         let targets = select_targets(&ctx, None).unwrap();
         let gitleaks = scan::gitleaks_available();
@@ -193,7 +191,7 @@ mod tests {
             ));
         }
         let mut report = Report {
-            schema: "haw.plugin.report/1".to_string(),
+            schema: REPORT_SCHEMA.to_string(),
             plugin: "haw-git-gate".to_string(),
             phase: None,
             ok: true,
@@ -201,7 +199,7 @@ mod tests {
             artifacts: Vec::new(),
             findings,
         };
-        report.recompute_ok();
+        report.ok = !report.has_errors();
         report
     }
 

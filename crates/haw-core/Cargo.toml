@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+haw-plugin.workspace = true
 indexmap.workspace = true
 quick-xml.workspace = true
 serde.workspace = true

@@ -12,7 +12,7 @@
 //! - **Subcommand** (`haw jira PROJ-123`): human output; `--format json` prints
 //!   the planned/performed action.
 //! - **Hook** (`--haw-phase <phase>`): emits a `haw.plugin.report/1` document
-//!   (haw-core's [`Report`]); non-zero exit only on a real failure.
+//!   (a [`Report`]); non-zero exit only on a real failure.
 
 mod cli;
 mod context;
@@ -20,7 +20,7 @@ mod jira;
 
 use std::process::ExitCode;
 
-use haw_core::plugin::{Finding, REPORT_SCHEMA, Report};
+use haw_plugin::{Context, ContextError, Finding, REPORT_SCHEMA, Report};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -47,8 +47,10 @@ fn main() -> ExitCode {
 
 /// Run the plugin end to end, dispatching on the requested mode.
 fn run(opts: cli::Options) -> Result<ExitCode, String> {
-    let raw = context::read_raw_context();
-    let ctx = context::Context::from_json(&raw)?;
+    let ctx = match Context::load() {
+        Err(ContextError::Missing) => Context::default(),
+        other => other.map_err(|err| err.to_string())?,
+    };
 
     let issue = jira::resolve_issue(opts.issue.as_deref(), &ctx)?;
     let phase = opts.phase.clone().or_else(|| ctx.phase.clone());

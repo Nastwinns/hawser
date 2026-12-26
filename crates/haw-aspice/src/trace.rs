@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::context::Context;
+use haw_plugin::Context;
 
 /// The machine-document schema this plugin emits.
 pub const ASPICE_SCHEMA: &str = "haw.aspice/1";
@@ -41,7 +41,7 @@ pub fn resolve_out_dir(out_dir: Option<&str>, ctx: &Context) -> PathBuf {
         return PathBuf::from(dir);
     }
     if let Some(root) = &ctx.root {
-        return root.clone();
+        return PathBuf::from(root);
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
@@ -133,16 +133,14 @@ pub fn enrich_from_haw(root: Option<&Path>) -> Enrichment {
     }
 }
 
-/// The pinned SHA for a repo: prefer haw's resolved HEAD commit (`head` from
-/// `haw status --format json`), else fall back to the context `rev` (the locked
-/// branch/tag) when no resolved SHA is available.
-fn pinned_sha(repo: &crate::context::Repo, enrich: &Enrichment) -> String {
-    enrich
-        .shas
-        .get(&repo.name)
-        .filter(|sha| !sha.is_empty())
-        .cloned()
-        .unwrap_or_else(|| repo.rev.clone())
+/// The pinned commit of a repo: the one in `haw.lock`, else the checkout's HEAD
+/// when `haw status` reported it. Empty when neither is known: the manifest
+/// `rev` may be a branch, so it is never used here.
+fn pinned_sha(repo: &haw_plugin::Repo, enrich: &Enrichment) -> String {
+    repo.commit
+        .clone()
+        .or_else(|| enrich.shas.get(&repo.name).cloned())
+        .unwrap_or_default()
 }
 
 /// A repo to trace, resolved from a merge of context and enrichment.
@@ -174,7 +172,7 @@ pub fn effective_repos(ctx: &Context, enrich: &Enrichment) -> Vec<EffectiveRepo>
             .iter()
             .map(|r| EffectiveRepo {
                 name: r.name.clone(),
-                path: Some(r.path.clone()),
+                path: Some(PathBuf::from(&r.path)),
                 rev: Some(r.rev.clone()),
                 pinned_sha: pinned_sha(r, enrich),
                 groups: r.groups.clone(),
@@ -212,7 +210,7 @@ pub fn build_json(ctx: &Context, enrich: &Enrichment, timestamp: Option<&str>) -
 
     let mut doc = json!({
         "schema": ASPICE_SCHEMA,
-        "root": ctx.root.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        "root": ctx.root,
         "stack": ctx.stack,
         "config_management": {
             "process_areas": ["MAN.3", "SUP.8"],
@@ -245,7 +243,7 @@ pub fn build_markdown(ctx: &Context, enrich: &Enrichment, timestamp: Option<&str
     out.push_str("# ASPICE Traceability Report\n\n");
 
     match &ctx.root {
-        Some(root) => out.push_str(&format!("- **Workspace root:** `{}`\n", root.display())),
+        Some(root) => out.push_str(&format!("- **Workspace root:** `{root}`\n")),
         None => out.push_str("- **Workspace root:** _(none — run outside a workspace)_\n"),
     }
     out.push_str(&format!(
@@ -319,27 +317,35 @@ pub fn summary(ctx: &Context, enrich: &Enrichment) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::context::Repo;
+    use haw_plugin::Repo;
 
     fn ctx() -> Context {
         Context {
-            root: Some(PathBuf::from("/ws")),
+            root: Some("/ws".to_string()),
             stack: Some("gateway".to_string()),
-            phase: None,
             repos: vec![Repo {
                 name: "kernel".to_string(),
-                path: PathBuf::from("/ws/kernel"),
+                path: "/ws/kernel".to_string(),
                 rev: "v6.1.2".to_string(),
                 groups: vec!["firmware".to_string()],
+                ..Repo::default()
             }],
+            ..Context::default()
         }
     }
 
     #[test]
-    fn json_uses_context_rev_without_enrichment() {
-        let doc = build_json(&ctx(), &Enrichment::default(), None);
+    fn pinned_sha_is_the_locked_commit_and_never_the_manifest_rev() {
+        let mut enrich = Enrichment::default();
+        let doc = build_json(&ctx(), &enrich, None);
         assert_eq!(doc["schema"], ASPICE_SCHEMA);
-        assert_eq!(doc["repos"][0]["pinned_sha"], "v6.1.2");
+        assert_eq!(doc["repos"][0]["pinned_sha"], "");
+
+        enrich.shas.insert("kernel".to_string(), "head".to_string());
+        let mut locked = ctx();
+        locked.repos[0].commit = Some("0a1b2c".to_string());
+        let locked_doc = build_json(&locked, &enrich, None);
+        assert_eq!(locked_doc["repos"][0]["pinned_sha"], "0a1b2c");
         assert!(doc.get("generated_at").is_none());
     }
 

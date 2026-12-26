@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::report::Finding;
+use haw_plugin::Finding;
 
 /// The file extensions treated as C/C++ translation units or headers.
 const C_EXTENSIONS: &[&str] = &["c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx"];

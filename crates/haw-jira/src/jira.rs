@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::context::{Context, changeset_from_branch};
+use haw_plugin::Context;
+
+use crate::context::{changeset_from_branch, changeset_from_revs};
 
 /// Jira REST configuration read from the environment.
 #[derive(Clone, PartialEq)]
@@ -55,10 +57,10 @@ pub fn resolve_issue(explicit: Option<&str>, ctx: &Context) -> Result<String, St
     if let Some(key) = explicit {
         return Ok(key.to_string());
     }
-    if let Some(key) = ctx.changeset_from_revs() {
+    if let Some(key) = changeset_from_revs(ctx) {
         return Ok(key);
     }
-    if let Some(key) = changeset_from_haw(ctx.root.as_deref()) {
+    if let Some(key) = changeset_from_haw(ctx.root.as_deref().map(std::path::Path::new)) {
         return Ok(key);
     }
     Err(
@@ -278,8 +280,7 @@ pub fn find_transition_id(body: &Value, target: &str) -> Option<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::context::Repo;
-    use std::path::PathBuf;
+    use haw_plugin::Repo;
 
     #[test]
     fn config_debug_never_leaks_credentials() {
@@ -298,15 +299,17 @@ mod tests {
 
     fn ctx() -> Context {
         Context {
-            root: Some(PathBuf::from("/ws")),
+            root: Some("/ws".to_string()),
             stack: Some("gateway".to_string()),
             phase: None,
             repos: vec![Repo {
                 name: "api".to_string(),
-                path: PathBuf::from("/ws/api"),
+                path: "/ws/api".to_string(),
                 rev: "change/PROJ-42".to_string(),
                 groups: vec![],
+                ..Repo::default()
             }],
+            ..Context::default()
         }
     }
 

@@ -518,7 +518,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 name = "haw-artifact"
 version = "0.2.0"
 dependencies = [
- "serde",
+ "haw-plugin",
  "serde_json",
  "tempfile",
 ]
@@ -528,7 +528,7 @@ name = "haw-aspice"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "haw-core",
+ "haw-plugin",
  "serde",
  "serde_json",
  "tempfile",
@@ -538,8 +538,9 @@ dependencies = [
 name = "haw-compliance"
 version = "0.2.0"
 dependencies = [
+ "haw-core",
  "haw-plugin",
- "serde",
+ "ring",
  "serde_json",
 ]
 
@@ -547,6 +548,7 @@ dependencies = [
 name = "haw-core"
 version = "0.2.0"
 dependencies = [
+ "haw-plugin",
  "indexmap",
  "quick-xml",
  "serde",
@@ -583,7 +585,7 @@ dependencies = [
 name = "haw-git-gate"
 version = "0.2.0"
 dependencies = [
- "serde",
+ "haw-plugin",
  "serde_json",
  "tempfile",
 ]
@@ -593,7 +595,7 @@ name = "haw-jira"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "haw-core",
+ "haw-plugin",
  "reqwest",
  "serde",
  "serde_json",
@@ -614,7 +616,7 @@ dependencies = [
 name = "haw-misra"
 version = "0.2.0"
 dependencies = [
- "serde",
+ "haw-plugin",
  "serde_json",
  "tempfile",
 ]
