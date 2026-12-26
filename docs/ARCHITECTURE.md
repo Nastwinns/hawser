@@ -242,8 +242,8 @@ The core contract is a three-stage pipeline: **manifest → lock → state.**
 golden test (`hawser/tests/golden.rs::lockfile_is_deterministic_and_lf_only`)
 asserts identical bytes across two runs on the same inputs, no CRLF, trailing
 newline. That determinism is what makes the lock committable and diffable as a
-build-provenance record; `haw-compliance` and `haw-artifact` consume the pinned
-`rev`s directly to emit SBOMs and SLSA provenance.
+build-provenance record; `haw-compliance` and `haw-artifact` receive the locked
+`commit`s to emit SBOMs and SLSA provenance.
 
 **Drift.** `RepoStatus` (`workspace/mod.rs:99`) carries `head` (the repo's actual
 `HEAD`), `locked_rev` (what `haw.lock` says), and `drift: bool` — true when HEAD

@@ -8,8 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+haw-core.workspace = true
 haw-plugin.workspace = true
-serde.workspace = true
+ring.workspace = true
 serde_json.workspace = true
 
 [lints]

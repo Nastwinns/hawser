@@ -5,8 +5,9 @@
 //! env var (falling back to stdin) and the lifecycle phase as `--haw-phase
 //! <phase>`. The plugin prints a `haw.plugin.report/1` report to stdout.
 //!
-//! This crate is OPTIONAL sugar for writing that binary in Rust; haw-core does
-//! not depend on it. A minimal plugin:
+//! This crate is the single Rust definition of that contract: haw and every
+//! first-party plugin use these types. A plugin in another language only needs
+//! to speak the JSON. A minimal plugin:
 //!
 //! ```no_run
 //! use haw_plugin::{run, Report};
@@ -36,12 +37,12 @@ pub const REPORT_SCHEMA: &str = "haw.plugin.report/1";
 ///
 /// Outside a workspace only `schema` is present; `root`, `stack`, and `repos`
 /// are absent and deserialize to their empty defaults.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Context {
     /// Schema tag; equals [`CONTRACT`].
     pub schema: String,
     /// The lifecycle phase, when dispatched via `[plugins]`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     /// Absolute workspace root, when inside a workspace.
     #[serde(default)]
@@ -55,15 +56,22 @@ pub struct Context {
 }
 
 /// One repo entry in the context.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Repo {
     pub name: String,
     /// Absolute checkout path.
     pub path: String,
-    /// The repo's pinned revision.
+    /// The revision written in the manifest: a branch, a tag or a commit. Never
+    /// record it as a commit; use [`Repo::commit`].
     pub rev: String,
+    /// The exact commit `haw.lock` pins, or `None` when the repo is not locked.
+    #[serde(default)]
+    pub commit: Option<String>,
     #[serde(default)]
     pub groups: Vec<String>,
+    /// Names of the repos this one depends on, as declared in the manifest.
+    #[serde(default)]
+    pub deps: Vec<String>,
 }
 
 /// Errors reading the plugin context.
@@ -75,6 +83,8 @@ pub enum ContextError {
     Io(std::io::Error),
     /// The context JSON did not match `haw.plugin/1`.
     Parse(serde_json::Error),
+    /// The context declares another schema.
+    WrongSchema(String),
 }
 
 impl std::fmt::Display for ContextError {
@@ -83,6 +93,7 @@ impl std::fmt::Display for ContextError {
             ContextError::Missing => write!(f, "no haw.plugin/1 context on HAW_JSON or stdin"),
             ContextError::Io(err) => write!(f, "reading context from stdin: {err}"),
             ContextError::Parse(err) => write!(f, "parsing haw.plugin/1 context: {err}"),
+            ContextError::WrongSchema(got) => write!(f, "unexpected context schema `{got}`"),
         }
     }
 }
@@ -110,7 +121,21 @@ impl Context {
 
     /// Parse a context from a JSON string.
     pub fn from_json(raw: &str) -> Result<Context, ContextError> {
-        serde_json::from_str(raw.trim()).map_err(ContextError::Parse)
+        let ctx: Context = serde_json::from_str(raw.trim()).map_err(ContextError::Parse)?;
+        if ctx.schema != CONTRACT {
+            return Err(ContextError::WrongSchema(ctx.schema));
+        }
+        Ok(ctx)
+    }
+
+    /// Names of the repos without a locked commit. A plugin that records what
+    /// shipped must refuse to run while this is not empty.
+    pub fn unlocked(&self) -> Vec<&str> {
+        self.repos
+            .iter()
+            .filter(|repo| repo.commit.is_none())
+            .map(|repo| repo.name.as_str())
+            .collect()
     }
 }
 
@@ -147,7 +172,72 @@ pub struct Finding {
     pub message: String,
 }
 
+impl Finding {
+    /// An `info` finding.
+    pub fn info(message: impl Into<String>) -> Finding {
+        Finding::new("info", message)
+    }
+
+    /// A `warn` finding.
+    pub fn warn(message: impl Into<String>) -> Finding {
+        Finding::new("warn", message)
+    }
+
+    /// An `error` finding.
+    pub fn error(message: impl Into<String>) -> Finding {
+        Finding::new("error", message)
+    }
+
+    fn new(level: impl Into<String>, message: impl Into<String>) -> Finding {
+        Finding {
+            level: level.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// Errors parsing a plugin's report.
+#[derive(Debug)]
+pub enum ReportError {
+    /// The output is not a `haw.plugin.report/1` document.
+    BadReport(serde_json::Error),
+    /// The report declares another schema.
+    WrongSchema {
+        /// The declared schema.
+        got: String,
+    },
+}
+
+impl std::fmt::Display for ReportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReportError::BadReport(err) => {
+                write!(f, "plugin produced no parseable report: {err}")
+            }
+            ReportError::WrongSchema { got } => {
+                write!(f, "report declares unexpected schema `{got}`")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReportError {}
+
 impl Report {
+    /// Parse a `haw.plugin.report/1` document from a plugin's stdout.
+    pub fn parse(stdout: &str) -> Result<Report, ReportError> {
+        let report: Report = serde_json::from_str(stdout.trim()).map_err(ReportError::BadReport)?;
+        if report.schema != REPORT_SCHEMA {
+            return Err(ReportError::WrongSchema { got: report.schema });
+        }
+        Ok(report)
+    }
+
+    /// Whether any finding is an `error`.
+    pub fn has_errors(&self) -> bool {
+        self.findings.iter().any(|f| f.level == "error")
+    }
+
     /// Start a report for `plugin` and `phase`, defaulting to `ok: true`.
     pub fn new(plugin: impl Into<String>, phase: Option<&str>) -> Report {
         Report {
@@ -185,10 +275,7 @@ impl Report {
 
     /// Add a finding (`level` is one of `info`, `warn`, `error`).
     pub fn finding(mut self, level: impl Into<String>, message: impl Into<String>) -> Report {
-        self.findings.push(Finding {
-            level: level.into(),
-            message: message.into(),
-        });
+        self.findings.push(Finding::new(level, message));
         self
     }
 
@@ -260,7 +347,9 @@ mod tests {
                 "name": "api",
                 "path": "/ws/api",
                 "rev": "abc123",
+                "commit": "0a1b2c",
                 "groups": ["core"],
+                "deps": ["hal"],
             }],
         })
         .to_string();
@@ -284,6 +373,19 @@ mod tests {
         assert_eq!(ctx.schema, CONTRACT);
         assert!(ctx.root.is_none());
         assert!(ctx.repos.is_empty());
+    }
+
+    #[test]
+    fn a_context_without_commits_is_unlocked() {
+        let ctx = Context::from_json(
+            r#"{"schema":"haw.plugin/1","repos":[{"name":"a","path":"/a","rev":"main"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(ctx.unlocked(), ["a"]);
+        assert!(matches!(
+            Context::from_json(r#"{"schema":"other/1"}"#),
+            Err(ContextError::WrongSchema(_))
+        ));
     }
 
     #[test]

@@ -44,8 +44,10 @@ fully populated:
   "root": "/path/to/workspace",
   "stack": "gateway",
   "repos": [
-    { "name": "kernel", "path": "/path/to/workspace/kernel", "rev": "v6.1.2", "groups": ["firmware"] },
-    { "name": "hal",    "path": "/path/to/workspace/hal",    "rev": "main",   "groups": ["firmware"] }
+    { "name": "kernel", "path": "/path/to/workspace/kernel", "rev": "v6.1.2",
+      "commit": "6f1e0c5d2b7a4983e1f0c6b5a4d3928170f5e6d7", "groups": ["firmware"], "deps": ["hal"] },
+    { "name": "hal", "path": "/path/to/workspace/hal", "rev": "main",
+      "commit": "b3a91d7c4e5f60718293a4b5c6d7e8f901234567", "groups": ["firmware"], "deps": [] }
   ]
 }
 ```
@@ -55,7 +57,11 @@ fully populated:
 | `schema`      | Always `"haw.plugin/1"`. Check this before trusting the rest.      |
 | `root`        | Absolute workspace root (the directory tree containing `haw.toml`).|
 | `stack`       | Current stack name, or `null` if none is selected.                |
-| `repos[]`     | Resolved repos: `name`, absolute `path`, `rev`, and `groups`.     |
+| `repos[]`     | Repos: `name`, absolute `path`, `rev` (as written in the manifest: may be a branch), `commit` (pinned by `haw.lock`, `null` when not locked), `groups`, and `deps`. |
+
+To record what shipped, use `commit`, never `rev`, and refuse to run when it is `null`.
+`commit` and `deps` are additions to `haw.plugin/1`: the other fields keep their meaning, so
+existing plugins still work.
 
 Run **outside** a workspace, haw still dispatches the plugin but the context degrades
 to the schema marker only:

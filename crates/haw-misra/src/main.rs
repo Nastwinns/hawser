@@ -16,14 +16,12 @@
 //! never blocks adoption.
 
 mod cli;
-mod context;
-mod report;
 mod scan;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use report::{Finding, Report};
+use haw_plugin::{Context, Finding, REPORT_SCHEMA, Report};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -85,8 +83,7 @@ struct Outcome {
 
 /// Run the gate end to end, returning the report and human-summary totals.
 fn run(opts: &cli::Options) -> Result<Outcome, String> {
-    let raw = context::read_raw_context()?;
-    let ctx = context::Context::from_json(&raw)?;
+    let ctx = Context::load().map_err(|err| err.to_string())?;
     let targets = select_targets(&ctx, opts.repo.as_deref());
 
     let cppcheck = scan::cppcheck_available();
@@ -94,7 +91,7 @@ fn run(opts: &cli::Options) -> Result<Outcome, String> {
     let mut files_scanned = 0usize;
 
     if let Some(root) = &ctx.root {
-        findings.push(Finding::info(format!("fleet root: {}", root.display())));
+        findings.push(Finding::info(format!("fleet root: {}", root)));
     }
 
     if !cppcheck {
@@ -114,7 +111,7 @@ fn run(opts: &cli::Options) -> Result<Outcome, String> {
     let summary = build_summary(cppcheck, repos_scanned, files_scanned, &findings);
 
     let mut report = Report {
-        schema: "haw.plugin.report/1".to_string(),
+        schema: REPORT_SCHEMA.to_string(),
         plugin: "misra".to_string(),
         phase: opts.phase.clone(),
         ok: true,
@@ -122,7 +119,7 @@ fn run(opts: &cli::Options) -> Result<Outcome, String> {
         artifacts: Vec::new(),
         findings,
     };
-    report.recompute_ok();
+    report.ok = !report.has_errors();
 
     Ok(Outcome {
         report,
@@ -133,14 +130,14 @@ fn run(opts: &cli::Options) -> Result<Outcome, String> {
 }
 
 /// Resolve which repos to scan from the context and optional `--repo`.
-fn select_targets(ctx: &context::Context, repo: Option<&str>) -> Vec<Target> {
+fn select_targets(ctx: &Context, repo: Option<&str>) -> Vec<Target> {
     match repo {
         Some(explicit) => {
             let path = PathBuf::from(explicit);
             let name = ctx
                 .repos
                 .iter()
-                .find(|r| r.path == path)
+                .find(|r| Path::new(&r.path) == path)
                 .map(|r| r.name.clone())
                 .unwrap_or_else(|| explicit.to_string());
             vec![Target { name, path }]
@@ -150,7 +147,7 @@ fn select_targets(ctx: &context::Context, repo: Option<&str>) -> Vec<Target> {
             .iter()
             .map(|r| Target {
                 name: r.name.clone(),
-                path: r.path.clone(),
+                path: PathBuf::from(&r.path),
             })
             .collect(),
     }
@@ -205,7 +202,7 @@ mod tests {
     fn ctx_json(root: &str, repos: &[(&str, &str)]) -> String {
         let repos: Vec<serde_json::Value> = repos
             .iter()
-            .map(|(name, path)| serde_json::json!({"name": name, "path": path}))
+            .map(|(name, path)| serde_json::json!({"name": name, "path": path, "rev": "main"}))
             .collect();
         serde_json::json!({
             "schema": "haw.plugin/1",
@@ -218,17 +215,17 @@ mod tests {
     #[test]
     fn context_parses_root_and_repos() {
         let raw = ctx_json("/ws", &[("hal", "/ws/hal"), ("app", "/ws/app")]);
-        let ctx = context::Context::from_json(&raw).unwrap();
-        assert_eq!(ctx.root, Some(PathBuf::from("/ws")));
+        let ctx = Context::from_json(&raw).unwrap();
+        assert_eq!(ctx.root.as_deref(), Some("/ws"));
         assert_eq!(ctx.repos.len(), 2);
         assert_eq!(ctx.repos[0].name, "hal");
-        assert_eq!(ctx.repos[1].path, PathBuf::from("/ws/app"));
+        assert_eq!(ctx.repos[1].path, "/ws/app");
     }
 
     #[test]
     fn context_degrades_when_repos_absent() {
         let raw = serde_json::json!({"schema": "haw.plugin/1"}).to_string();
-        let ctx = context::Context::from_json(&raw).unwrap();
+        let ctx = Context::from_json(&raw).unwrap();
         assert!(ctx.repos.is_empty());
         assert_eq!(ctx.root, None);
     }
@@ -236,7 +233,7 @@ mod tests {
     #[test]
     fn context_rejects_wrong_schema() {
         let raw = serde_json::json!({"schema": "nope/9"}).to_string();
-        assert!(context::Context::from_json(&raw).is_err());
+        assert!(Context::from_json(&raw).is_err());
     }
 
     #[test]
@@ -245,7 +242,7 @@ mod tests {
         let mut findings = vec![Finding::warn("cppcheck not found; MISRA gate skipped")];
         let summary = build_summary(false, 2, 0, &findings);
         let mut report = Report {
-            schema: "haw.plugin.report/1".to_string(),
+            schema: REPORT_SCHEMA.to_string(),
             plugin: "misra".to_string(),
             phase: Some("pre-request".to_string()),
             ok: true,
@@ -253,7 +250,7 @@ mod tests {
             artifacts: Vec::new(),
             findings: std::mem::take(&mut findings),
         };
-        report.recompute_ok();
+        report.ok = !report.has_errors();
 
         assert!(report.ok, "missing cppcheck must not block");
         assert_eq!(report.findings.len(), 1);
@@ -268,7 +265,7 @@ mod tests {
     #[test]
     fn report_round_trips_as_plugin_report_schema() {
         let mut report = Report {
-            schema: "haw.plugin.report/1".to_string(),
+            schema: REPORT_SCHEMA.to_string(),
             plugin: "misra".to_string(),
             phase: Some("pre-request".to_string()),
             ok: true,
@@ -278,7 +275,7 @@ mod tests {
                 "cppcheck/misra: no violations in repo 'hal' (3 file(s))",
             )],
         };
-        report.recompute_ok();
+        report.ok = !report.has_errors();
 
         let json = serde_json::to_string(&report).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -298,7 +295,7 @@ mod tests {
         ];
         let summary = build_summary(true, 1, 2, &findings);
         let mut report = Report {
-            schema: "haw.plugin.report/1".to_string(),
+            schema: REPORT_SCHEMA.to_string(),
             plugin: "misra".to_string(),
             phase: Some("pre-request".to_string()),
             ok: true,
@@ -306,7 +303,7 @@ mod tests {
             artifacts: Vec::new(),
             findings,
         };
-        report.recompute_ok();
+        report.ok = !report.has_errors();
 
         assert!(!report.ok, "violations must block the PR");
         assert!(report.summary.contains("2 violation(s)"));

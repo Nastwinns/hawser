@@ -12,75 +12,14 @@
 //! skipped, not treated as an error. A `pre-*` plugin that returns `ok: false`
 //! is surfaced so the caller may abort; `post-*` reports are advisory.
 
-use std::path::Path;
 use std::process::Command;
 
-use serde::{Deserialize, Serialize};
+use crate::lock::LockError;
+use crate::workspace::Workspace;
 
-/// The wire-contract version haw passes to plugins.
-pub const CONTRACT: &str = "haw.plugin/1";
-
-/// The report-schema version plugins emit on stdout.
-pub const REPORT_SCHEMA: &str = "haw.plugin.report/1";
-
-/// A parsed `haw.plugin.report/1` document emitted by a plugin.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Report {
-    /// Schema tag; expected to equal [`REPORT_SCHEMA`].
-    pub schema: String,
-    /// The plugin's own name (`sbom` for `haw-sbom`).
-    pub plugin: String,
-    /// The lifecycle phase this report is for, if any.
-    #[serde(default)]
-    pub phase: Option<String>,
-    /// Whether the plugin considers the operation acceptable.
-    pub ok: bool,
-    /// A one-line human summary.
-    #[serde(default)]
-    pub summary: String,
-    /// Artifacts the plugin produced (SBOMs, signatures, logs, …).
-    #[serde(default)]
-    pub artifacts: Vec<Artifact>,
-    /// Findings the plugin wants surfaced to the user.
-    #[serde(default)]
-    pub findings: Vec<Finding>,
-}
-
-/// One artifact a plugin emitted.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Artifact {
-    pub path: String,
-    /// One of `sbom`, `signature`, `provenance`, `log`, `report`.
-    pub kind: String,
-}
-
-/// One finding a plugin surfaced.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Finding {
-    /// One of `info`, `warn`, `error`.
-    pub level: String,
-    pub message: String,
-}
-
-impl Report {
-    /// Parse a `haw.plugin.report/1` document from a plugin's stdout.
-    pub fn parse(stdout: &str) -> Result<Report, PluginError> {
-        let report: Report = serde_json::from_str(stdout.trim()).map_err(PluginError::BadReport)?;
-        if report.schema != REPORT_SCHEMA {
-            return Err(PluginError::WrongSchema { got: report.schema });
-        }
-        Ok(report)
-    }
-}
-
-/// Errors that arise while dispatching or parsing a plugin report.
-#[derive(Debug, thiserror::Error)]
-pub enum PluginError {
-    #[error("plugin produced no parseable report")]
-    BadReport(#[source] serde_json::Error),
-    #[error("report declares unexpected schema `{got}`")]
-    WrongSchema { got: String },
-}
+pub use haw_plugin::{
+    Artifact, CONTRACT, Context, Finding, REPORT_SCHEMA, Repo, Report, ReportError as PluginError,
+};
 
 /// The outcome of dispatching one plugin for one phase.
 #[derive(Debug, Clone, PartialEq)]
@@ -153,38 +92,35 @@ impl PluginRunner for ProcessRunner {
     }
 }
 
-/// Build the `haw.plugin/1` context for a phase, tagged with `"phase"`.
+/// Build the `haw.plugin/1` context of a workspace, for `phase` if any.
 ///
-/// `repos` is the list of `(name, abs_path, rev, groups)` tuples; `root` and
-/// `stack` describe the workspace. Mirrors the contract emitted by
-/// `hawser`'s `fn plugin`, with the added `"phase"` field.
-pub fn phase_context(
-    root: &Path,
-    stack: Option<&str>,
-    repos: &[RepoContext],
-    phase: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "schema": CONTRACT,
-        "phase": phase,
-        "root": root.to_string_lossy(),
-        "stack": stack,
-        "repos": repos.iter().map(|r| serde_json::json!({
-            "name": r.name,
-            "path": r.path.to_string_lossy(),
-            "rev": r.rev,
-            "groups": r.groups,
-        })).collect::<Vec<_>>(),
+/// Each repo carries the commit pinned by `haw.lock`, or none when it is not
+/// locked. An unreadable lock is an error, never an unlocked workspace.
+pub fn context(ws: &Workspace, phase: Option<&str>) -> Result<Context, LockError> {
+    let lock = ws.read_lock()?.unwrap_or_default();
+    Ok(Context {
+        schema: CONTRACT.to_string(),
+        phase: phase.map(str::to_string),
+        root: Some(ws.root.to_string_lossy().into_owned()),
+        stack: ws.current_stack(),
+        repos: ws
+            .manifest
+            .repos
+            .iter()
+            .map(|(name, repo)| Repo {
+                name: name.clone(),
+                path: ws
+                    .root
+                    .join(repo.checkout_path(name))
+                    .to_string_lossy()
+                    .into_owned(),
+                rev: repo.rev.clone(),
+                commit: lock.get(name).map(|locked| locked.rev.clone()),
+                groups: repo.groups.clone(),
+                deps: repo.deps.clone(),
+            })
+            .collect(),
     })
-}
-
-/// One repo entry for the plugin context.
-#[derive(Debug, Clone)]
-pub struct RepoContext {
-    pub name: String,
-    pub path: std::path::PathBuf,
-    pub rev: String,
-    pub groups: Vec<String>,
 }
 
 /// Dispatch every plugin subscribed to `phase` and collect their outcomes.
@@ -324,18 +260,32 @@ mod tests {
     }
 
     #[test]
-    fn phase_context_carries_phase_and_repos() {
-        let repos = vec![RepoContext {
-            name: "api".to_string(),
-            path: std::path::PathBuf::from("/ws/api"),
-            rev: "abc".to_string(),
-            groups: vec!["core".to_string()],
-        }];
-        let ctx = phase_context(Path::new("/ws"), Some("prod"), &repos, "pre-build");
-        assert_eq!(ctx["schema"], CONTRACT);
-        assert_eq!(ctx["phase"], "pre-build");
-        assert_eq!(ctx["stack"], "prod");
-        assert_eq!(ctx["repos"][0]["name"], "api");
-        assert_eq!(ctx["repos"][0]["rev"], "abc");
+    fn context_carries_the_locked_commit_or_none() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("haw.toml"),
+            "[repo.app]\nurl = \"https://example.com/app.git\"\nrev = \"main\"\ndeps = [\"hal\"]\n\n\
+             [repo.hal]\nurl = \"https://example.com/hal.git\"\nrev = \"v1\"\n",
+        )
+        .unwrap();
+        let ws = Workspace::open(dir.path()).unwrap();
+        assert_eq!(context(&ws, None).unwrap().unlocked(), ["app", "hal"]);
+
+        let lock = dir.path().join("haw.lock");
+        std::fs::write(
+            &lock,
+            "version = 1\n\n[[repo]]\nname = \"app\"\nurl = \"https://example.com/app.git\"\n\
+             path = \"app\"\nrev = \"0a1b2c\"\nsource-rev = \"main\"\nbranch = \"main\"\n",
+        )
+        .unwrap();
+        let ctx = context(&ws, Some("pre-build")).unwrap();
+        assert_eq!(ctx.phase.as_deref(), Some("pre-build"));
+        assert_eq!(ctx.repos[0].rev, "main");
+        assert_eq!(ctx.repos[0].commit.as_deref(), Some("0a1b2c"));
+        assert_eq!(ctx.repos[0].deps, ["hal"]);
+        assert_eq!(ctx.unlocked(), ["hal"]);
+
+        std::fs::write(&lock, "not a lock").unwrap();
+        assert!(context(&ws, None).is_err());
     }
 }

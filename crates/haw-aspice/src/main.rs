@@ -16,13 +16,12 @@
 //!   stdout, exiting non-zero only on a real failure.
 
 mod cli;
-mod context;
 mod trace;
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use haw_core::plugin::{Artifact, REPORT_SCHEMA, Report};
+use haw_plugin::{Artifact, Context, ContextError, REPORT_SCHEMA, Report};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,11 +48,13 @@ fn main() -> ExitCode {
 
 /// Run the plugin end to end, dispatching on the requested mode.
 fn run(opts: cli::Options) -> Result<ExitCode, String> {
-    let raw = context::read_raw_context();
-    let ctx = context::Context::from_json(&raw)?;
+    let ctx = match Context::load() {
+        Err(ContextError::Missing) => Context::default(),
+        other => other.map_err(|err| err.to_string())?,
+    };
 
     let timestamp = trace::resolve_timestamp(opts.at.as_deref());
-    let enrich = trace::enrich_from_haw(ctx.root.as_deref());
+    let enrich = trace::enrich_from_haw(ctx.root.as_deref().map(Path::new));
     let json_doc = trace::build_json(&ctx, &enrich, timestamp.as_deref());
     let markdown = trace::build_markdown(&ctx, &enrich, timestamp.as_deref());
 
@@ -147,7 +148,7 @@ mod tests {
             findings: Vec::new(),
         };
         let json = serde_json::to_string(&report).unwrap();
-        // Round-trips back through haw-core's own parser.
+        // Round-trips back through the parser haw uses.
         let parsed = Report::parse(&json).unwrap();
         assert_eq!(parsed.schema, REPORT_SCHEMA);
         assert_eq!(parsed.plugin, "aspice");

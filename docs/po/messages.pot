@@ -4485,12 +4485,23 @@ msgstr ""
 
 #: ./learn/08-build-a-plugin-mcp.md:136
 msgid ""
-"**`rev`** — the pinned revision (a tag like `v6.1.2` or a branch like "
-"`main`)."
+"**`rev`** — the revision written in the manifest (a tag like `v6.1.2` or a "
+"branch like `main`)."
+msgstr ""
+
+#: learn/08-build-a-plugin-mcp.md:139
+msgid ""
+"**`commit`** — the exact commit pinned by `haw.lock`, or `null` when the repo"
+" is not locked. Use this one, never `rev`, to record what shipped."
 msgstr ""
 
 #: ./learn/08-build-a-plugin-mcp.md:137
 msgid "**`groups`** — the groups the repo belongs to (`[\"firmware\"]`)."
+msgstr ""
+
+#: learn/08-build-a-plugin-mcp.md:142
+msgid ""
+"**`deps`** — the repos this one depends on, as declared in the manifest."
 msgstr ""
 
 #: ./learn/08-build-a-plugin-mcp.md:139
@@ -7809,13 +7820,13 @@ msgstr ""
 
 #: ./ARCHITECTURE.md:241
 msgid ""
-"**The lock is the proof/audit artifact.** It is deterministic and LF-only — "
-"a golden test "
+"**The lock is the proof/audit artifact.** It is deterministic and LF-only — a"
+" golden test "
 "(`hawser/tests/golden.rs::lockfile_is_deterministic_and_lf_only`) asserts "
 "identical bytes across two runs on the same inputs, no CRLF, trailing "
 "newline. That determinism is what makes the lock committable and diffable as "
-"a build-provenance record; `haw-compliance` and `haw-artifact` consume the "
-"pinned `rev`s directly to emit SBOMs and SLSA provenance."
+"a build-provenance record; `haw-compliance` and `haw-artifact` receive the "
+"locked `commit`s to emit SBOMs and SLSA provenance."
 msgstr ""
 
 #: ./ARCHITECTURE.md:248
@@ -9926,7 +9937,17 @@ msgid "`repos[]`"
 msgstr ""
 
 #: ./PLUGINS.md:58
-msgid "Resolved repos: `name`, absolute `path`, `rev`, and `groups`."
+msgid ""
+"Repos: `name`, absolute `path`, `rev` (as written in the manifest: may be a "
+"branch), `commit` (pinned by `haw.lock`, `null` when not locked), `groups`, "
+"and `deps`."
+msgstr ""
+
+#: PLUGINS.md:63
+msgid ""
+"To record what shipped, use `commit`, never `rev`, and refuse to run when it "
+"is `null`. `commit` and `deps` are additions to `haw.plugin/1`: the other "
+"fields keep their meaning, so existing plugins still work."
 msgstr ""
 
 #: ./PLUGINS.md:60
