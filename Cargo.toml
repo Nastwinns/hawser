@@ -36,7 +36,7 @@ toml_edit = "0.25"
 nucleo-matcher = "0.3"
 # Already in the tree through rustls; used for SHA-256 only.
 ring = "0.17"
-quick-xml = { version = "0.41", features = ["serialize"] }
+quick-xml = { version = "0.43", features = ["serialize"] }
 serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 
 [workspace.lints.rust]
